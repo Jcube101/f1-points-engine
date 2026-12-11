@@ -1,9 +1,9 @@
 """
 Tests for the post-race sync logic (backend.scripts.sync_results.run_sync).
 
-The Jolpica API is fully mocked: `get_latest_completed_round` (how many rounds
-are done), `get_race_calendar` (the schedule) and `_fetch_2026_round` (per-round
-normalised rows) are monkeypatched,
+The Jolpica API is fully mocked: `get_current_season`,
+`get_latest_completed_round` (how many rounds are done), `get_race_calendar` (the
+schedule) and `_fetch_round` (per-round normalised rows) are monkeypatched,
 so no network call is made. A self-contained in-memory DB is seeded with a
 calendar and a pre-existing round-1 result tagged data_source='jolpica' to prove
 already-synced rounds are skipped and new ones are stored.
@@ -49,7 +49,7 @@ def _schedule(races, sprints=()):
 
 def _row(code, constructor_cid, quali, race, grid, *, fastest_lap=False,
          dnf=False, sprint_pos=None):
-    """Build one normalised result row in the shape _fetch_2026_round returns."""
+    """Build one normalised result row in the shape _fetch_round returns."""
     gained = (grid - race) if (race is not None and not dnf) else 0
     return {
         "code": code,
@@ -123,24 +123,39 @@ def _r1_unchanged_row():
     }
 
 
-def _patch_jolpica(monkeypatch, latest_round, round_rows, calendar=CALENDAR, sprints=()):
-    """Mock Jolpica. Returns a dict recording the kwargs of each round fetch."""
+def _patch_jolpica(monkeypatch, latest_round, round_rows, calendar=CALENDAR, sprints=(),
+                   current=2026, next_calendar=()):
+    """
+    Mock Jolpica. Returns a dict recording the kwargs of each round fetch.
+
+    `calendar` is 2026's and `next_calendar` 2027's. `latest_round` and
+    `round_rows` may be dicts keyed by season; a plain value belongs to 2026.
+    """
     fetched = {}
+    latest = latest_round if isinstance(latest_round, dict) else {2026: latest_round}
+    rows = round_rows if any(key > 2000 for key in round_rows) else {2026: round_rows}
+
+    async def fake_current_season():
+        return current
 
     async def fake_latest_round(season):
-        return latest_round  # standings 'round' = latest completed round
+        return latest.get(season, 0)  # standings 'round' = latest completed round
 
     async def fake_calendar(season):
-        return _schedule(calendar, sprints)
+        if season == 2026:
+            return _schedule(calendar, sprints)
+        return _schedule(next_calendar) if season == 2027 else []
 
-    async def fake_fetch_round(round_num, **kwargs):
+    async def fake_fetch_round(season, round_num, **kwargs):
         fetched[round_num] = kwargs
-        return round_rows.get(round_num, [])
+        return rows.get(season, {}).get(round_num, [])
 
+    monkeypatch.setattr(sync_results, "get_current_season", fake_current_season)
     monkeypatch.setattr(sync_results, "get_latest_completed_round", fake_latest_round)
     monkeypatch.setattr(sync_results, "get_race_calendar", fake_calendar)
     monkeypatch.setattr(check_sync_drift, "get_race_calendar", fake_calendar)
-    monkeypatch.setattr(sync_results, "_fetch_2026_round", fake_fetch_round)
+    monkeypatch.setattr(sync_results, "_fetch_round", fake_fetch_round)
+    monkeypatch.setattr(sync_results, "RETRY_DELAY", 0)
     return fetched
 
 
@@ -229,10 +244,11 @@ class TestRunSync:
         assert db.query(RaceResult).filter_by(race_id=1).count() == 1  # no duplicate row
 
     def test_api_unreachable_is_failure(self, db, monkeypatch):
-        # Empty season results = API unreachable → must report failure for systemd.
-        async def no_round(season):
-            return None
-        monkeypatch.setattr(sync_results, "get_latest_completed_round", no_round)
+        _patch_jolpica(monkeypatch, latest_round=1, round_rows={})
+
+        async def unreachable(season):
+            raise ergast_client.JolpicaUnavailable("No reply from Jolpica")
+        monkeypatch.setattr(sync_results, "get_latest_completed_round", unreachable)
 
         summary = asyncio.run(sync_results.run_sync(db, dry_run=False))
         assert summary["success"] is False
@@ -409,12 +425,12 @@ class TestStoredRows:
     def test_placeholder_never_overwrites_a_real_result(self, db):
         fake = _row("VER", "red_bull", quali=9, race=9, grid=9)
         fake["data_source"] = "generated"
-        assert seed.store_2026_round(db, 1, [fake], {"VER": 1}) == 0
+        assert seed.store_round(db, 1, [fake], {"VER": 1}) == 0
         assert db.query(RaceResult).filter_by(race_id=1).one().race_pos == 1
 
     def test_placeholder_for_absent_driver_is_removed(self, db):
         _add_result(db, race_id=2, driver_id=3, pos=2, source="generated")
-        changed = seed.store_2026_round(
+        changed = seed.store_round(
             db, 2, [_row("VER", "red_bull", quali=1, race=1, grid=1)], {"VER": 1, "PIA": 3},
         )
         db.commit()
@@ -458,18 +474,19 @@ class TestStrictFetch:
 
     def test_no_results_never_generates_data(self, monkeypatch):
         self._patch_api(monkeypatch, race={})
-        assert asyncio.run(seed._fetch_2026_round(3, strict=True)) == []
+        assert asyncio.run(seed._fetch_round(2026, 3, is_sprint=False, strict=True)) == []
 
     def test_wrong_race_for_round_raises(self, monkeypatch):
         self._patch_api(monkeypatch, race=self.RACE, quali=self.QUALI)
         with pytest.raises(ValueError, match="expected the race on"):
-            asyncio.run(seed._fetch_2026_round(3, expected_date=SEPANG[1], strict=True))
+            asyncio.run(seed._fetch_round(
+                2026, 3, is_sprint=False, expected_date=SEPANG[1], strict=True))
 
     @pytest.mark.parametrize("quali,is_sprint", [((), False), (QUALI, True)])
     def test_partial_data_raises(self, monkeypatch, quali, is_sprint):
         self._patch_api(monkeypatch, race=self.RACE, quali=quali)
         with pytest.raises(ValueError, match="results from Jolpica"):
-            asyncio.run(seed._fetch_2026_round(3, is_sprint=is_sprint, strict=True))
+            asyncio.run(seed._fetch_round(2026, 3, is_sprint=is_sprint, strict=True))
 
 
 class TestRateLimit:
@@ -491,6 +508,27 @@ class TestRateLimit:
 
         assert asyncio.run(ergast_client._get("/2026")) == {"ok": True}
         assert waits == [7.0]
+
+
+class TestTimeouts:
+    @pytest.mark.parametrize("failures,result", [(2, {"ok": True}), (3, None)])
+    def test_a_timeout_is_retried_twice(self, monkeypatch, failures, result):
+        calls = []
+
+        async def fake_get(self, url, **kwargs):
+            calls.append(url)
+            if len(calls) <= failures:
+                raise httpx.ReadTimeout("")
+            return httpx.Response(200, json={"ok": True}, request=httpx.Request("GET", url))
+
+        async def fake_sleep(seconds):
+            pass
+
+        monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+        monkeypatch.setattr(ergast_client.asyncio, "sleep", fake_sleep)
+
+        assert asyncio.run(ergast_client._get("/2026")) == result
+        assert len(calls) == 3
 
 
 class TestConcurrentWrite:
@@ -523,7 +561,7 @@ class TestConcurrentWrite:
     def test_conflict_updates_the_row_and_recomputes_points(self, racing):
         rows = [_row("VER", "red_bull", quali=1, race=1, grid=1)]
 
-        assert seed.store_2026_round(racing, 1, rows, {"VER": 1}) == 1
+        assert seed.store_round(racing, 1, rows, {"VER": 1}) == 1
         racing.commit()
 
         assert racing.query(RaceResult).one().race_pos == 1
@@ -533,7 +571,7 @@ class TestConcurrentWrite:
         fake = _row("VER", "red_bull", quali=9, race=9, grid=9)
         fake["data_source"] = "generated"
 
-        assert seed.store_2026_round(racing, 1, [fake], {"VER": 1}) == 0
+        assert seed.store_round(racing, 1, [fake], {"VER": 1}) == 0
         racing.commit()
 
         assert racing.query(RaceResult).one().race_pos == 5

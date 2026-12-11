@@ -6,7 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
-from backend.data.queries import driver_points
+from backend.data.queries import constructor_lineup, current_season, driver_points
 from backend.data.models import Driver, Constructor, FantasyPoints
 from backend.core.optimizer import Asset, optimize_max_points, optimize_best_value
 from backend.core.expected_points import calculate_xp, xp_per_million
@@ -47,9 +47,10 @@ def _build_assets(db: Session):
         )
 
     constructor_assets = []
+    season = current_season(db)
     for c in constructors:
-        # Estimate constructor xP as sum of driver xPs
-        c_drivers = db.query(Driver).filter_by(team_id=c.id).filter(Driver.price > 0).all()
+        # Estimate constructor xP as the sum of its current line-up's xPs
+        c_drivers = constructor_lineup(db, c.id, season)
         total_xp = 0.0
         for cd in c_drivers:
             fp_rows = (

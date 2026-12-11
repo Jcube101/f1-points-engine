@@ -203,3 +203,41 @@ Bortoleto (6.4 vs 6.5) and Bottas (5.9 vs 5.8).
   for price > 0 drivers, so Ocon's last one is frozen. Teams saved in a browser keep the
   old prices until the driver is picked again.
 - Timer offset: not wanted.
+
+## 2026-12-11: 2027 readiness
+
+### Found while auditing team attribution
+
+All 23 stored 2026 rounds were compared with Jolpica's per-round constructor. Three rows
+differed: Lawson drove for Red Bull in R12-14 and was stored under Racing Bulls, because
+the sync passed no team map and fell back to the driver's roster team. Points are
+unaffected. `_result_changed` now includes the team, so a recheck corrects it.
+
+Rehearsed with `--recheck-all` on a copy of production: 3 `race_results.constructor_id`
+values change. Fantasy points, drivers, constructors, races and circuit profiles are
+identical, and the drift check passes. Lawson's stored `xp_score` on R13-14 resets to 0, as
+on any amended row; nothing displays those two values.
+
+### Simulated 2027 (copies of the production database; Jolpica mocked for 2027 only)
+
+| Case | Result |
+|---|---|
+| Jolpica current = 2027, nothing changed locally | 2027 calendar built, app moves, exit 1 once |
+| Next run, before round 1 | "Calendar ready, no completed rounds", exit 0 |
+| 2027 calendar not published | Stays on 2026, exit 1 on every run |
+| Current still 2026, 2027 published, 8 weeks after the finale | Moves, exit 1 once |
+| After round 1, prices still 2026's | 22 rows stored, team swaps followed, new driver added, exit 1 |
+| Same with 2027 roster marked loaded | Exit 0 |
+| Round 1 names an unknown team | Nothing stored for the round, exit 1, SQL printed |
+
+The 2027 round-1 data was 2026 round 1 with the date moved, Hamilton and Hadjar swapping
+teams and a new driver replacing Bottas.
+
+### Behaviour changes visible before 2027
+
+- Constructor figures count who raced in the team's latest race, so Haas is Bearman and
+  Camara (was Bearman alone).
+- Teammate comparison shows the latest season both drivers raced (2026, was fixed at 2025).
+- `/api/sync/status` reports `sync_failing` when the latest run failed.
+- Jolpica timeouts are retried twice. Response times of 0.4-5.6s were seen on one
+  endpoint, and several requests exceeded the 15s timeout during testing.

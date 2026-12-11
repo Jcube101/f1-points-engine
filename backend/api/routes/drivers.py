@@ -6,10 +6,9 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
-from backend.data.queries import driver_points
+from backend.data.queries import constructor_lineup, current_season, driver_points
 from backend.data.models import Driver, FantasyPoints, Race, RaceResult, DriverCircuitProfile
 from backend.core.expected_points import calculate_xp, xp_per_million
-from backend.core.config import CURRENT_SEASON
 
 router = APIRouter(prefix="/api/drivers", tags=["drivers"])
 
@@ -28,8 +27,9 @@ def _form_flag(actual_avg: float, xp: float) -> str:
     return "on_form"
 
 
-def _next_race_circuit_type(db: Session, season: int = CURRENT_SEASON) -> str:
-    """Return the circuit_type of the next upcoming race in the given season."""
+def _next_race_circuit_type(db: Session) -> str:
+    """Return the circuit_type of the next upcoming race in the current season."""
+    season = current_season(db)
     today = date.today().isoformat()
     race = (
         db.query(Race)
@@ -40,12 +40,27 @@ def _next_race_circuit_type(db: Session, season: int = CURRENT_SEASON) -> str:
     return race.circuit_type if race else "balanced"
 
 
-def _compute_teammate_stats(d1: Driver, d2: Driver, db: Session) -> dict:
+def _raced_seasons(db: Session, driver_id: int) -> set[int]:
+    return {
+        season for (season,) in db.query(Race.season)
+        .join(RaceResult, RaceResult.race_id == Race.id)
+        .filter(RaceResult.driver_id == driver_id)
+        .distinct()
+    }
+
+
+def _compute_teammate_stats(d1: Driver, d2: Driver, constructor_id: int, db: Session) -> dict:
     """
-    Compute 2025 head-to-head stats between two teammates.
+    Compute head-to-head stats between two teammates.
+
+    Uses the latest season in which both have results (so last season's, until a
+    new one has been raced). The qualifying head-to-head counts only races both
+    drove for the same team. pts_per_million is None for a driver with no price.
     Returns structured comparison data for use in multiple endpoints.
     """
-    race_ids = [r.id for r in db.query(Race).filter_by(season=2025).all()]
+    shared_seasons = _raced_seasons(db, d1.id) & _raced_seasons(db, d2.id)
+    season = max(shared_seasons) if shared_seasons else current_season(db)
+    race_ids = [r.id for r in db.query(Race).filter_by(season=season).all()]
 
     def _stats(drv: Driver) -> dict:
         results = db.query(RaceResult).filter(
@@ -71,18 +86,18 @@ def _compute_teammate_stats(d1: Driver, d2: Driver, db: Session) -> dict:
     s1, s2 = _stats(d1), _stats(d2)
 
     # Head-to-head qualifying comparison across shared races
-    q1_map = {r.race_id: r.qualifying_pos for r in db.query(RaceResult).filter(
+    q1_map = {r.race_id: (r.qualifying_pos, r.constructor_id) for r in db.query(RaceResult).filter(
         RaceResult.driver_id == d1.id,
         RaceResult.race_id.in_(race_ids),
         RaceResult.qualifying_pos.isnot(None),
     ).all()}
-    q2_map = {r.race_id: r.qualifying_pos for r in db.query(RaceResult).filter(
+    q2_map = {r.race_id: (r.qualifying_pos, r.constructor_id) for r in db.query(RaceResult).filter(
         RaceResult.driver_id == d2.id,
         RaceResult.race_id.in_(race_ids),
         RaceResult.qualifying_pos.isnot(None),
     ).all()}
-    shared = set(q1_map) & set(q2_map)
-    d1_quali_wins = sum(1 for rid in shared if q1_map[rid] < q2_map[rid])
+    shared = [rid for rid in set(q1_map) & set(q2_map) if q1_map[rid][1] == q2_map[rid][1]]
+    d1_quali_wins = sum(1 for rid in shared if q1_map[rid][0] < q2_map[rid][0])
     d2_quali_wins = len(shared) - d1_quali_wins
 
     def _xp_current(drv: Driver) -> float:
@@ -90,13 +105,14 @@ def _compute_teammate_stats(d1: Driver, d2: Driver, db: Session) -> dict:
         pts = [r.total_pts for r in reversed(fp)]
         return round(calculate_xp(pts, drv.code, "balanced"), 1)
 
-    def _pts_per_million(drv: Driver) -> float:
+    def _pts_per_million(drv: Driver) -> float | None:
         fp = (driver_points(db, drv.id, newest_first=True).limit(5).all())
         avg = sum(r.total_pts for r in fp) / max(len(fp), 1)
-        return round(avg / (drv.price / 1_000_000), 2) if drv.price > 0 else 0.0
+        return round(avg / (drv.price / 1_000_000), 2) if drv.price > 0 else None
 
     return {
-        "constructor_id": d1.team_id,
+        "season": season,
+        "constructor_id": constructor_id,
         "driver_1": {
             "id": d1.id, "name": d1.name, "code": d1.code, "price": d1.price,
             "avg_fantasy_pts": s1["avg_fp"], "total_fantasy_pts": s1["total_fp"],
@@ -120,7 +136,7 @@ def _compute_teammate_stats(d1: Driver, d2: Driver, db: Session) -> dict:
 @router.get("")
 async def get_drivers(db: Session = Depends(get_db)):
     """
-    Return all active 2026 drivers with price, xP, value score, form status,
+    Return all active (priced) drivers with price, xP, value score, form status,
     circuit fit score for the next race, and differential flag.
     """
     drivers = db.query(Driver).filter(Driver.price > 0).all()
@@ -197,7 +213,7 @@ async def get_circuit_fit(
 ):
     """
     Return all drivers ranked by their average fantasy points on the given circuit type,
-    with a normalised fit score 0–10. Only active (price > 0) 2026 drivers are included.
+    with a normalised fit score 0–10. Only active (price > 0) drivers are included.
     """
     profiles = db.query(DriverCircuitProfile).filter_by(circuit_type=circuit_type).all()
     if not profiles:
@@ -282,24 +298,20 @@ async def get_driver_form(driver_id: int, db: Session = Depends(get_db)):
 @router.get("/{driver_id}/vs-teammate")
 async def get_vs_teammate(driver_id: int, db: Session = Depends(get_db)):
     """
-    Return 2025 head-to-head comparison between a driver and their current
+    Return the head-to-head comparison between a driver and their current
     constructor teammate (qualifying wins, avg race position, fantasy pts).
+    data is null if the driver is not in their team's current line-up.
     """
     driver = db.get(Driver, driver_id)
     if not driver:
         return {"success": False, "error": "Driver not found", "data": None}
 
-    teammate = (
-        db.query(Driver)
-        .filter(Driver.team_id == driver.team_id,
-                Driver.id != driver.id,
-                Driver.price > 0)
-        .first()
-    )
-    if not teammate:
+    lineup = constructor_lineup(db, driver.team_id, current_season(db))
+    others = [d for d in lineup if d.id != driver.id]
+    if len(others) == len(lineup) or not others:
         return {"success": True, "data": None}
 
-    return {"success": True, "data": _compute_teammate_stats(driver, teammate, db)}
+    return {"success": True, "data": _compute_teammate_stats(driver, others[0], driver.team_id, db)}
 
 
 @router.get("/{driver_id}")

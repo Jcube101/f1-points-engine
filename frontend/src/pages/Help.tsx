@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useSeasons } from '../hooks/useSeasons'
 
 interface Section {
   title: string
@@ -9,7 +10,7 @@ const FAQ: Section[] = [
   {
     title: 'Getting Started',
     content:
-      'F1 Points Engine is a fantasy F1 companion app for the 2026 season. Start by visiting the Dashboard to see the next race countdown, then head to Team Builder to pick your 5 drivers and 2 constructors within a $100M budget. Your team earns fantasy points based on real-world race results each weekend.',
+      'F1 Points Engine is a fantasy F1 companion app for the current season. Start by visiting the Dashboard to see the next race countdown, then head to Team Builder to pick your 5 drivers and 2 constructors within a $100M budget. Your team earns fantasy points based on real-world race results each weekend.',
   },
   {
     title: 'Scoring Rules',
@@ -39,6 +40,7 @@ const FAQ: Section[] = [
 ]
 
 export default function Help() {
+  const seasonInfo = useSeasons()
   const [openIndex, setOpenIndex] = useState<number | null>(0)
 
   return (
@@ -79,7 +81,7 @@ export default function Help() {
       </div>
 
       <div className="text-center pt-4 text-xs text-gray-600">
-        F1 Points Engine · 2026 Season · Built for fantasy F1 enthusiasts
+        F1 Points Engine{seasonInfo ? ` · ${seasonInfo.current} Season` : ''} · Built for fantasy F1 enthusiasts
       </div>
     </div>
   )

@@ -2,7 +2,14 @@
 
 F1_FANTASY_BASE_URL = "https://fantasy.formula1.com/feeds"
 
-CURRENT_SEASON = 2026
+# The current season is not configured here: see backend.data.queries.current_season.
+
+# How to run a sync by hand without overlapping the timers; quoted in error messages.
+SYNC_COMMAND = (
+    "flock -w 900 /run/lock/f1-points-engine-sync.lock "
+    ".venv/bin/python backend/scripts/sync_results.py"
+)
+
 BUDGET_CAP = 100_000_000  # $100M
 
 # Scoring tables

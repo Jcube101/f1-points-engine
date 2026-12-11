@@ -82,14 +82,14 @@ export default function TitleRace() {
 
   // Live WDC standings
   const { data: standings, isLoading: standingsLoading } = useQuery({
-    queryKey: ['wdc', 2026],
-    queryFn: () => fetchWDC(2026),
+    queryKey: ['wdc', 'current'],
+    queryFn: () => fetchWDC(),
   })
 
   // Initial simulation on page load
   const { data: initialOdds, isLoading: oddsLoading } = useQuery({
-    queryKey: ['titleOdds', 2026],
-    queryFn: () => fetchTitleOdds(2026, []),
+    queryKey: ['titleOdds', 'current'],
+    queryFn: () => fetchTitleOdds(undefined, []),
   })
 
   useEffect(() => {
@@ -109,7 +109,7 @@ export default function TitleRace() {
       const paceList = Object.entries(multipliers)
         .filter(([, v]) => v !== 1.0)
         .map(([driver_code, multiplier]) => ({ driver_code, multiplier }))
-      const result = await fetchTitleOdds(2026, paceList)
+      const result = await fetchTitleOdds(undefined, paceList)
       setSimProgress(100)
       setSimResult(result.odds)
       setSummary(result.scenario_summary)

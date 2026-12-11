@@ -1,26 +1,27 @@
 """API routes for WDC and WCC standings."""
 
+from typing import Optional
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
 from backend.data.ergast_client import get_driver_standings, get_constructor_standings
-from backend.data.queries import driver_points
+from backend.data.queries import current_season, driver_points
 from backend.data.models import Driver, FantasyPoints, Race
 from backend.core.expected_points import calculate_xp, xp_per_million
-from backend.core.config import CURRENT_SEASON
 
 router = APIRouter(prefix="/api/standings", tags=["standings"])
 
 
 @router.get("/wdc")
-async def get_wdc(season: int = Query(default=CURRENT_SEASON)):
+async def get_wdc(season: Optional[int] = Query(default=None), db: Session = Depends(get_db)):
     """
     Return F1 Drivers Championship standings for a given season.
 
     Response: { success, data: [{ position, driver, points, wins, team }] }
     """
-    standings = await get_driver_standings(str(season))
+    standings = await get_driver_standings(str(season or current_season(db)))
     result = []
     for s in standings:
         d = s.get("Driver", {})
@@ -39,13 +40,13 @@ async def get_wdc(season: int = Query(default=CURRENT_SEASON)):
 
 
 @router.get("/wcc")
-async def get_wcc(season: int = Query(default=CURRENT_SEASON)):
+async def get_wcc(season: Optional[int] = Query(default=None), db: Session = Depends(get_db)):
     """
     Return F1 Constructors Championship standings for a given season.
 
     Response: { success, data: [{ position, constructor, points, wins }] }
     """
-    standings = await get_constructor_standings(str(season))
+    standings = await get_constructor_standings(str(season or current_season(db)))
     result = []
     for s in standings:
         c = s.get("Constructor", {})
@@ -62,7 +63,7 @@ async def get_wcc(season: int = Query(default=CURRENT_SEASON)):
 
 @router.get("/progression")
 async def get_season_progression(
-    season: int = Query(default=CURRENT_SEASON),
+    season: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     """
@@ -74,6 +75,7 @@ async def get_season_progression(
 
     Response: { success, data: [{ round, round_name, <driver_code>: cumulative_pts, ... }] }
     """
+    season = season or current_season(db)
     races = db.query(Race).filter_by(season=season).order_by(Race.round_number.asc()).all()
     if not races:
         return {"success": True, "data": []}
@@ -123,7 +125,7 @@ async def get_season_progression(
 
 @router.get("/value")
 async def get_value_leaderboard(
-    season: int = Query(default=CURRENT_SEASON),
+    season: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     """
@@ -131,6 +133,7 @@ async def get_value_leaderboard(
 
     Response: { success, data: [driver value objects] }
     """
+    season = season or current_season(db)
     drivers = db.query(Driver).filter(Driver.price > 0).all()
     result = []
     for d in drivers:

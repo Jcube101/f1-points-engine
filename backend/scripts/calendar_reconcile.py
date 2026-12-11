@@ -19,8 +19,9 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
 
+from backend.core.config import SYNC_COMMAND
 from backend.data.models import Race, RaceResult, FantasyPoints
-from backend.seed import CIRCUIT_TYPES_2026
+from backend.seed import CIRCUIT_TYPES_BY_SEASON
 
 logger = logging.getLogger("calendar_reconcile")
 
@@ -55,12 +56,6 @@ class CalendarPlan:
 
 def _session_type(race: dict) -> str:
     return "sprint_race" if "Sprint" in race else "race"
-
-
-SYNC_COMMAND = (
-    "flock -w 900 /run/lock/f1-points-engine-sync.lock "
-    ".venv/bin/python backend/scripts/sync_results.py"
-)
 
 
 def _sql_literal(value: str) -> str:
@@ -197,6 +192,20 @@ def plan_calendar(db: Session, season: int, calendar: list[dict]) -> CalendarPla
     return plan
 
 
+def _circuit_type(db: Session, name: str, season: int) -> str | None:
+    """seed.py's type for this season, else what the race was in an earlier one."""
+    seeded = CIRCUIT_TYPES_BY_SEASON.get(season, {}).get(name)
+    if seeded:
+        return seeded
+    earlier = (
+        db.query(Race.circuit_type)
+        .filter(Race.name == name, Race.season < season)
+        .order_by(Race.season.desc())
+        .first()
+    )
+    return earlier[0] if earlier else None
+
+
 def apply_calendar(db: Session, plan: CalendarPlan) -> dict[int, Race]:
     """
     Write a conflict-free plan and commit it.
@@ -225,12 +234,12 @@ def apply_calendar(db: Session, plan: CalendarPlan) -> dict[int, Race]:
         race = plan.schedule[rnd]
         name = race["raceName"]
         circuit = race.get("Circuit", {})
-        circuit_type = CIRCUIT_TYPES_2026.get(name)
+        circuit_type = _circuit_type(db, name, plan.season)
         if circuit_type is None:
             circuit_type = "balanced"
             logger.warning(
                 "No circuit type known for '%s' — defaulting to 'balanced'. "
-                "Add it to CIRCUIT_TYPES_2026 in seed.py if that is wrong.", name,
+                "Change circuit_type on its races row if that is wrong.", name,
             )
         row = Race(
             name=name,

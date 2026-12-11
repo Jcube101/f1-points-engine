@@ -24,22 +24,42 @@ JOLPICA_BASE = "https://api.jolpi.ca/ergast/f1"
 # Jolpica rate-limits bursts (HTTP 429), which a multi-round sync can hit.
 RATE_LIMIT_RETRIES = 4
 MAX_RETRY_WAIT = 30.0
+# Jolpica also times out now and then, which would otherwise fail a whole sync run.
+TRANSPORT_RETRIES = 2
+TRANSPORT_RETRY_DELAY = 2.0
 
 
-async def _get(path: str, params: dict | None = None) -> Optional[dict]:
+class JolpicaUnavailable(Exception):
+    """Jolpica could not be reached, or its reply was not the expected shape."""
+
+
+async def _get(
+    path: str, params: dict | None = None, transport_retries: int = TRANSPORT_RETRIES,
+) -> Optional[dict]:
     """
     Make an async GET request to the Jolpica (Ergast-compatible) API.
 
-    A 429 is retried after the server's Retry-After delay (capped). Returns None
-    on any other failure, or once the retries are used up.
+    A 429 is retried after the server's Retry-After delay (capped), and a timeout
+    or dropped connection up to `transport_retries` times. Returns None on any
+    other failure, or once the retries are used up.
     """
     url = f"{JOLPICA_BASE}{path}.json"
+    rate_limited = dropped = 0
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            for attempt in range(RATE_LIMIT_RETRIES + 1):
-                resp = await client.get(url, params={**(params or {}), "limit": 1000})
-                if resp.status_code != 429 or attempt == RATE_LIMIT_RETRIES:
+            while True:
+                try:
+                    resp = await client.get(url, params={**(params or {}), "limit": 1000})
+                except httpx.TransportError as exc:
+                    if dropped >= transport_retries:
+                        raise
+                    dropped += 1
+                    logger.warning("Jolpica %s — retrying %s", type(exc).__name__, url)
+                    await asyncio.sleep(TRANSPORT_RETRY_DELAY)
+                    continue
+                if resp.status_code != 429 or rate_limited == RATE_LIMIT_RETRIES:
                     break
+                rate_limited += 1
                 try:
                     wait = float(resp.headers.get("retry-after", 5))
                 except ValueError:
@@ -50,8 +70,22 @@ async def _get(path: str, params: dict | None = None) -> Optional[dict]:
             resp.raise_for_status()
             return resp.json()
     except Exception as exc:
-        logger.warning("Jolpica API failed (%s): %s", url, exc)
+        logger.warning("Jolpica API failed (%s): %s %s", url, type(exc).__name__, exc)
     return None
+
+
+async def get_current_season() -> int:
+    """
+    The year Jolpica treats as the current season.
+
+    Raises:
+        JolpicaUnavailable: if Jolpica cannot say.
+    """
+    data = await _get("/current")
+    try:
+        return int(data["MRData"]["RaceTable"]["season"])
+    except (KeyError, TypeError, ValueError):
+        raise JolpicaUnavailable("Jolpica did not report a current season") from None
 
 
 async def get_race_calendar(season: int | str = "current") -> list[dict]:
@@ -63,14 +97,16 @@ async def get_race_calendar(season: int | str = "current") -> list[dict]:
 
     Returns:
         List of race dicts with: raceName, Circuit, date, round, etc.
+        [] means Jolpica has not published that calendar.
+
+    Raises:
+        JolpicaUnavailable: if the request fails.
     """
     data = await _get(f"/{season}")
-    if not data:
-        return []
     try:
         return data["MRData"]["RaceTable"]["Races"]
     except (KeyError, TypeError):
-        return []
+        raise JolpicaUnavailable(f"No reply from Jolpica for the {season} calendar") from None
 
 
 async def get_drivers(season: int | str = "current") -> list[dict]:
@@ -188,22 +224,26 @@ async def get_sprint_results(season: int | str, round_num: int | str) -> list[di
         return []
 
 
-async def get_latest_completed_round(season: int | str = "current") -> Optional[int]:
+async def get_latest_completed_round(season: int | str = "current") -> int:
     """
-    Return the latest completed round number for a season.
+    Return the latest completed round number for a season, 0 before round 1.
 
     Uses the driverStandings endpoint, whose StandingsTable.round reports the
     round of the most recently scored race. Robust against the season-wide
     /results endpoint's pagination (Jolpica caps the page size, so /results can
-    silently omit later rounds). Returns None if unavailable.
+    silently omit later rounds).
+
+    Raises:
+        JolpicaUnavailable: if the request fails.
     """
     data = await _get(f"/{season}/driverStandings")
-    if not data:
-        return None
     try:
-        return int(data["MRData"]["StandingsTable"]["round"])
+        table = data["MRData"]["StandingsTable"]
+        if not table["StandingsLists"]:
+            return 0
+        return int(table["round"])
     except (KeyError, TypeError, ValueError):
-        return None
+        raise JolpicaUnavailable(f"No reply from Jolpica for {season} standings") from None
 
 
 async def get_driver_standings(season: int | str = "current") -> list[dict]:
@@ -216,7 +256,7 @@ async def get_driver_standings(season: int | str = "current") -> list[dict]:
     Returns:
         List of standing dicts: position, points, wins, Driver, Constructors.
     """
-    data = await _get(f"/{season}/driverStandings")
+    data = await _get(f"/{season}/driverStandings", transport_retries=0)
     if not data:
         return []
     try:
@@ -236,7 +276,7 @@ async def get_constructor_standings(season: int | str = "current") -> list[dict]
     Returns:
         List of standing dicts: position, points, wins, Constructor.
     """
-    data = await _get(f"/{season}/constructorStandings")
+    data = await _get(f"/{season}/constructorStandings", transport_retries=0)
     if not data:
         return []
     try:

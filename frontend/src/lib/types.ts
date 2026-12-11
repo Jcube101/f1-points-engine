@@ -71,14 +71,20 @@ export interface TeammateStats {
   avg_race_pos: number
   quali_h2h_wins: number
   xp: number
-  pts_per_million: number
+  pts_per_million: number | null // null for a driver with no price
 }
 
 export interface TeammateComparison {
+  season: number
   constructor_id: number
   driver_1: TeammateStats
   driver_2: TeammateStats
   h2h_qualifying_races: number
+}
+
+export interface SeasonInfo {
+  current: number
+  seasons: number[]
 }
 
 export interface TransferMove {

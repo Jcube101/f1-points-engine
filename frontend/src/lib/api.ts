@@ -6,12 +6,21 @@ import type {
   WDCStanding, WCCStanding, ValueLeaderboardEntry,
   ProgressionRound,
   DriverForm, CircuitFitEntry, UpcomingRaceDifficulty,
-  TeammateComparison, TransferMove, ApiResponse,
+  TeammateComparison, TransferMove, SeasonInfo, ApiResponse,
 } from './types'
 
 const BASE_URL = '/api'
 
 const http = axios.create({ baseURL: BASE_URL })
+
+// Wherever `season` is left undefined it is not sent, and the API uses the current one.
+
+// ─── Seasons ─────────────────────────────────────────────────────────────────
+
+export async function fetchSeasons(): Promise<SeasonInfo | null> {
+  const res = await http.get<ApiResponse<SeasonInfo>>('/seasons')
+  return res.data.data ?? null
+}
 
 // ─── Drivers ────────────────────────────────────────────────────────────────
 
@@ -34,7 +43,7 @@ export async function fetchConstructors(): Promise<Constructor[]> {
 
 // ─── Races ───────────────────────────────────────────────────────────────────
 
-export async function fetchRaces(season = 2026): Promise<Race[]> {
+export async function fetchRaces(season?: number): Promise<Race[]> {
   const res = await http.get<ApiResponse<Race[]>>('/races', { params: { season } })
   return res.data.data
 }
@@ -85,22 +94,22 @@ export async function fetchChipRecommendation(payload: {
 
 // ─── Standings ───────────────────────────────────────────────────────────────
 
-export async function fetchWDC(season = 2026): Promise<WDCStanding[]> {
+export async function fetchWDC(season?: number): Promise<WDCStanding[]> {
   const res = await http.get<ApiResponse<WDCStanding[]>>('/standings/wdc', { params: { season } })
   return res.data.data
 }
 
-export async function fetchWCC(season = 2026): Promise<WCCStanding[]> {
+export async function fetchWCC(season?: number): Promise<WCCStanding[]> {
   const res = await http.get<ApiResponse<WCCStanding[]>>('/standings/wcc', { params: { season } })
   return res.data.data
 }
 
-export async function fetchValueLeaderboard(season = 2026): Promise<ValueLeaderboardEntry[]> {
+export async function fetchValueLeaderboard(season?: number): Promise<ValueLeaderboardEntry[]> {
   const res = await http.get<ApiResponse<ValueLeaderboardEntry[]>>('/standings/value', { params: { season } })
   return res.data.data
 }
 
-export async function fetchProgression(season = 2026): Promise<ProgressionRound[]> {
+export async function fetchProgression(season?: number): Promise<ProgressionRound[]> {
   const res = await http.get<ApiResponse<ProgressionRound[]>>('/standings/progression', { params: { season } })
   return res.data.data
 }
@@ -144,7 +153,7 @@ export async function fetchTransferPlan(driverCodes: string[], constructorCodes:
 // ─── Title Race Simulator ────────────────────────────────────────────────────
 
 export async function fetchTitleOdds(
-  season = 2026,
+  season?: number,
   paceMultipliers: { driver_code: string; multiplier: number }[] = [],
 ): Promise<import('./types').TitleOddsResult> {
   const res = await http.post<ApiResponse<import('./types').TitleOddsResult>>('/simulator/title-odds', {
