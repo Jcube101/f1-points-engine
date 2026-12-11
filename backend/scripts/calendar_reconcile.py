@@ -15,6 +15,7 @@ conflicts is never applied.
 """
 
 import logging
+import os
 from dataclasses import dataclass, field
 
 from sqlalchemy.orm import Session
@@ -24,6 +25,9 @@ from backend.data.models import Race, RaceResult, FantasyPoints
 from backend.seed import CIRCUIT_TYPES_BY_SEASON
 
 logger = logging.getLogger("calendar_reconcile")
+
+# Where the printed fix commands save backups: outside the repo, so they do not pile up in it.
+BACKUP_DIR = "$HOME/backups/f1-points-engine"
 
 
 @dataclass
@@ -63,13 +67,14 @@ def _sql_literal(value: str) -> str:
 
 
 def _fix_steps(db: Session, sql: str) -> str:
-    """Copy-pasteable commands: back up, run `sql` against this database, re-sync."""
+    """Copy-pasteable commands: back up to BACKUP_DIR, run `sql` against this database, re-sync."""
     path = db.get_bind().url.database
     escaped = sql
     for char in ('\\', '"', '$', '`'):
         escaped = escaped.replace(char, '\\' + char)
     return (
-        f'    sqlite3 {path} ".backup {path}.bak-$(date +%Y%m%d-%H%M%S)"\n'
+        f'    mkdir -p "{BACKUP_DIR}"\n'
+        f'    sqlite3 {path} ".backup {BACKUP_DIR}/{os.path.basename(path)}.bak-$(date +%Y%m%d-%H%M%S)"\n'
         f'    sqlite3 {path} "{escaped}"\n'
         f'    {SYNC_COMMAND}'
     )
