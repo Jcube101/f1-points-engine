@@ -1,13 +1,15 @@
 [Unit]
 Description=F1 Points Engine — post-race sync drift check (detect + auto-fix)
-After=network-online.target
+After=network-online.target f1-sync.service
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 User=jcube
 WorkingDirectory=/home/jcube/projects/f1-points-engine
-ExecStart=/home/jcube/projects/f1-points-engine/.venv/bin/python backend/scripts/check_sync_drift.py --fix
+# Shared lock: the two jobs write the same database and must never overlap.
+# A job that finds it held waits (up to 15 minutes), then fails.
+ExecStart=/usr/bin/flock -w 900 /run/lock/f1-points-engine-sync.lock /home/jcube/projects/f1-points-engine/.venv/bin/python backend/scripts/check_sync_drift.py --fix
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=f1-sync-drift

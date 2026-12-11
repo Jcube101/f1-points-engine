@@ -57,6 +57,41 @@ def _session_type(race: dict) -> str:
     return "sprint_race" if "Sprint" in race else "race"
 
 
+SYNC_COMMAND = (
+    "flock -w 900 /run/lock/f1-points-engine-sync.lock "
+    ".venv/bin/python backend/scripts/sync_results.py"
+)
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _fix_steps(db: Session, sql: str) -> str:
+    """Copy-pasteable commands: back up, run `sql` against this database, re-sync."""
+    path = db.get_bind().url.database
+    escaped = sql
+    for char in ('\\', '"', '$', '`'):
+        escaped = escaped.replace(char, '\\' + char)
+    return (
+        f'    sqlite3 {path} ".backup {path}.bak-$(date +%Y%m%d-%H%M%S)"\n'
+        f'    sqlite3 {path} "{escaped}"\n'
+        f'    {SYNC_COMMAND}'
+    )
+
+
+def _result_count(db: Session, race_id: int) -> int:
+    return db.query(RaceResult).filter(RaceResult.race_id == race_id).count()
+
+
+def _delete_race_sql(race_id: int) -> str:
+    return (
+        f"DELETE FROM fantasy_points WHERE race_id={race_id}; "
+        f"DELETE FROM race_results WHERE race_id={race_id}; "
+        f"DELETE FROM races WHERE id={race_id};"
+    )
+
+
 def plan_calendar(db: Session, season: int, calendar: list[dict]) -> CalendarPlan:
     """
     Compare the season's race rows with Jolpica's schedule. Writes nothing.
@@ -88,7 +123,22 @@ def plan_calendar(db: Session, season: int, calendar: list[dict]) -> CalendarPla
     for row in db.query(Race).filter(Race.season == season).all():
         key = (row.date, row.name)
         if key in unmatched:
-            plan.conflicts.append(f"DB has two rows for {row.name} on {row.date}")
+            other = unmatched[key]
+            counts = {r.id: _result_count(db, r.id) for r in (other, row)}
+            spare = min(counts, key=counts.get)
+            message = (
+                f"DB has two races rows for '{row.name}' on {row.date}: "
+                + " and ".join(f"id={i} ({n} results)" for i, n in counts.items())
+                + "."
+            )
+            if counts[spare] == 0:
+                message += (
+                    f"\n  Fix (from the project root): delete the empty row id={spare}:\n"
+                    + _fix_steps(db, f"DELETE FROM races WHERE id={spare};")
+                )
+            else:
+                message += "\n  Both rows hold results: compare them by hand before deleting either."
+            plan.conflicts.append(message)
         unmatched[key] = row
 
     new_rounds = []
@@ -101,32 +151,45 @@ def plan_calendar(db: Session, season: int, calendar: list[dict]) -> CalendarPla
             plan.matched[rnd] = row
 
     disputed: set[int] = set()
+    scheduled_names = {race["raceName"] for race in plan.schedule.values()}
     for rnd in new_rounds:
         race = plan.schedule[rnd]
-        clashes = [
+        # A row with this name has moved date. Failing that, a row on this date
+        # whose name Jolpica no longer uses has been renamed.
+        moved = [r for r in unmatched.values() if r.name == race["raceName"]]
+        renamed = [] if moved else [
             r for r in unmatched.values()
-            if r.date == race["date"] or r.name == race["raceName"]
+            if r.date == race["date"] and r.name not in scheduled_names
         ]
-        if not clashes:
+        if not moved and not renamed:
             plan.create.append(rnd)
-        for row in clashes:
+        for row in moved + renamed:
             disputed.add(row.id)
+            column, value = ("date", race["date"]) if moved else ("name", race["raceName"])
             plan.conflicts.append(
-                f"R{rnd}: name/date disagree. Jolpica has '{race['raceName']}' on "
-                f"{race['date']}, DB has '{row.name}' on {row.date} (R{row.round_number})"
+                f"R{rnd}: name/date disagree. Jolpica has '{race['raceName']}' on {race['date']}.\n"
+                f"  The row to fix is races id={row.id}: name='{row.name}', date='{row.date}', "
+                f"round_number={row.round_number}, {_result_count(db, row.id)} results.\n"
+                f"  If Jolpica is right, set its {column} (from the project root; "
+                f"stored results stay with the row):\n"
+                + _fix_steps(db, f"UPDATE races SET {column}={_sql_literal(value)} WHERE id={row.id};")
             )
 
     for row in unmatched.values():
         if row.id in disputed:
             continue
-        has_data = (
-            db.query(RaceResult.id).filter(RaceResult.race_id == row.id).first()
-            or db.query(FantasyPoints.id).filter(FantasyPoints.race_id == row.id).first()
-        )
-        if has_data:
+        results = _result_count(db, row.id)
+        points = db.query(FantasyPoints.id).filter(FantasyPoints.race_id == row.id).first()
+        if results or points:
             plan.conflicts.append(
-                f"R{row.round_number} '{row.name}' ({row.date}) has stored results but "
-                f"is not in Jolpica's calendar"
+                f"R{row.round_number} '{row.name}' ({row.date}) has stored results but is not "
+                f"in Jolpica's calendar.\n"
+                f"  The row to fix is races id={row.id} ({results} results). From the project root:\n"
+                f"  If it was renamed and moved, set both to Jolpica's values "
+                f"(replace NEW_NAME and NEW_DATE):\n"
+                + _fix_steps(db, f"UPDATE races SET name='NEW_NAME', date='NEW_DATE' WHERE id={row.id};")
+                + "\n  If the race never happened, delete it and its results:\n"
+                + _fix_steps(db, _delete_race_sql(row.id))
             )
         else:
             plan.remove.append(row)
