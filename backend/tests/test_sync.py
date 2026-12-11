@@ -609,7 +609,8 @@ class TestRescheduleMessage:
 
         assert "races id=2:" in message and "1 results" in message
         assert command in message
-        assert ".backup" in message and "flock" in message
+        assert 'mkdir -p "$HOME/backups/f1-points-engine"' in message
+        assert ".backup $HOME/backups/f1-points-engine/" in message and "flock" in message
 
         self._run_fix(db, message)
         summary = _run(db)

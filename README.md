@@ -44,14 +44,6 @@ F1 Points Engine is an open-source fantasy F1 tool that helps you win your fanta
 
 ---
 
-## Screenshot
-
-> _Screenshot placeholder — add a screenshot of the Dashboard after first run_
->
-> ![F1 Points Engine Dashboard](docs/screenshot-placeholder.png)
-
----
-
 ## Quickstart (Docker)
 
 ```bash
@@ -97,7 +89,7 @@ npm install
 npm run dev
 ```
 
-Open **http://localhost:5173** — Vite proxies `/api` and `/ws` to port 8000.
+Open **http://localhost:5173** — Vite proxies `/api` to port 8000.
 
 ---
 
@@ -105,9 +97,7 @@ Open **http://localhost:5173** — Vite proxies `/api` and `/ws` to port 8000.
 
 | Variable | Default | Description |
 |---|---|---|
-| `DATABASE_URL` | `sqlite:///./f1_engine.db` | SQLite path — swap for Postgres URL in production |
-| `PORT` | `8000` | Backend HTTP port (Railway sets this automatically) |
-| `VITE_API_URL` | `http://localhost:8000` | Backend URL used by the frontend build |
+| `DATABASE_URL` | `sqlite:///./f1_engine.db` | SQLAlchemy database URL. Export it in your shell; `.env` files are not loaded |
 
 ---
 
@@ -235,10 +225,11 @@ f1-points-engine/
 │   │   └── database.py            # SQLAlchemy engine + session + init_db()
 │   ├── scripts/
 │   │   └── sync_results.py        # Standalone post-race sync (systemd timer, not FastAPI)
-│   └── tests/                     # Pytest test suite (202 tests)
+│   └── tests/                     # Pytest test suite (264 tests)
 │       ├── conftest.py            # In-memory test DB + seeded fixtures
 │       ├── test_scoring.py        # Unit tests — scoring.py (60 tests)
 │       ├── test_expected_points.py # Unit tests — expected_points.py (28 tests)
+│       ├── test_api_core.py
 │       ├── test_api_drivers.py    # Integration tests — driver endpoints
 │       ├── test_api_constructors.py
 │       ├── test_api_races.py
@@ -248,13 +239,13 @@ f1-points-engine/
 │       ├── test_api_transfers.py
 │       ├── test_api_points.py     # /api/points/calculate
 │       ├── test_api_simulator.py  # /api/simulator/title-odds (WDC baseline mocked)
+│       ├── test_season.py         # season rollover
 │       └── test_sync.py           # post-race sync (Jolpica mocked)
 ├── frontend/
 │   └── src/
 │       ├── pages/
 │       │   ├── Dashboard.tsx
 │       │   ├── TeamBuilder.tsx    # Differentials toggle, Transfer Planner
-│       │   ├── LiveRace.tsx
 │       │   ├── Standings.tsx      # Fixture View tab (Phase 2)
 │       │   ├── TitleRace.tsx      # Monte Carlo simulator + standings (Phase 3)
 │       │   ├── Help.tsx           # Accordion FAQ (Phase 3)
@@ -272,14 +263,10 @@ f1-points-engine/
 │           ├── types.ts           # All shared TypeScript interfaces
 │           └── api.ts             # All backend API calls
 ├── systemd/                       # f1-sync + check-sync-drift service/timer pairs (post-race sync)
-├── TEST_PLAN.MD                   # 9-step validation guide
-├── LEARNINGS.MD                   # 33 development learnings
-├── ROADMAP.MD                     # Phased feature roadmap
-├── SPEC.MD                        # Full project specification
-├── CLAUDE.MD                      # Claude Code context file
-├── render.yaml                    # Render one-click deploy config
-├── railway.toml                   # Railway deployment config
-├── build.sh                       # Railway build + start script
+├── LEARNINGS.md                   # 33 development learnings
+├── ROADMAP.md                     # Phased feature roadmap
+├── SPEC.md                        # Full project specification
+├── CLAUDE.md                      # Claude Code context file
 └── docker-compose.yml             # Local dev
 ```
 
@@ -298,67 +285,15 @@ python -m pytest backend/tests/ -v
 python -m pytest backend/tests/test_scoring.py -v
 ```
 
-**202 tests, 0 failures.** See [TEST_PLAN.MD](TEST_PLAN.MD) for the complete validation guide including manual smoke tests and a data integrity checklist.
+**264 tests, 0 failures.**
 
 ---
 
-## Deploy to Render
+## Deployment
 
-> **Canonical production is now the Pi.** F1 Points Engine is self-hosted on a Raspberry Pi 5 (8GB) — FastAPI on port 8011 behind a Cloudflare Tunnel at **https://f1.job-joseph.com**, always-on with no cold starts. The Render instructions below are kept for contributors who prefer a managed platform.
+Production is self-hosted on a Raspberry Pi 5 at **https://f1.job-joseph.com**: FastAPI on port 8011 behind a Cloudflare Tunnel, serving both the API (`/api/*`) and the built React app from `frontend/dist/`.
 
-F1 Points Engine ships with a `render.yaml` for one-click deploy on [Render](https://render.com).
-
-1. **Fork** this repository on GitHub
-2. Go to [render.com](https://render.com) → **New** → **Blueprint** → connect your fork
-3. Render reads `render.yaml` and creates the web service automatically
-4. Click the generated URL — the full app is live
-
-The service builds the React frontend, seeds the database, then starts FastAPI which serves both the API (`/api/*`) and the pre-built React app (`/`).
-
-| Render environment variable | Notes |
-|---|---|
-| `DATABASE_URL` | Defaults to SQLite (resets each deploy). Set a Render Postgres URL for persistence. |
-| `PORT` | Injected automatically by Render — do not override. |
-
-### Cold start on the free tier
-
-The Render free tier spins down services after ~15 minutes of inactivity. The **first request after a period of inactivity** can take up to 30 seconds while the service wakes up. This is expected and completely normal.
-
-The app handles this gracefully — a friendly loading screen is shown while the backend starts, and it automatically retries every 3 seconds until the service is ready. No action is required from users.
-
-**This cold-start limitation is exactly why production moved to the Pi.** A live race tool needs to respond instantly during a session; a self-hosted always-on Raspberry Pi 5 has no spin-down, eliminating cold starts entirely.
-
-**Optional: keep the service warm** — set up a free cron job at [cron-job.org](https://cron-job.org) to hit your `/health` endpoint every 10 minutes. This prevents the service from sleeping entirely.
-
-```
-URL:      https://your-app.onrender.com/health
-Schedule: Every 10 minutes
-```
-
----
-
-## Deploy to Railway
-
-> **Canonical production is now the Pi.** F1 Points Engine is self-hosted on a Raspberry Pi 5 (8GB) at **https://f1.job-joseph.com** (FastAPI on port 8011 + Cloudflare Tunnel, always-on, no cold starts). The Railway instructions below remain for contributors who want to use Railway.
-
-F1 Points Engine also supports Railway deployment — FastAPI serves both the API and the pre-built React frontend.
-
-1. **Fork** this repository on GitHub
-2. Go to [railway.app](https://railway.app) → **New Project** → **Deploy from GitHub repo** → select your fork
-3. Railway auto-detects `railway.toml` and runs `build.sh` on deploy
-4. Click the generated URL — the full app is live
-
-```
-build.sh:
-  1. cd frontend && npm install && npm run build   # React → frontend/dist/
-  2. python backend/seed.py                         # seeds DB on first boot
-  3. uvicorn backend.main:app --host 0.0.0.0 --port $PORT
-```
-
-| Railway variable | Notes |
-|---|---|
-| `DATABASE_URL` | Leave blank for SQLite (resets each deploy). Set a Postgres URL for persistence. |
-| `PORT` | Set automatically — do not override. |
+To deploy a change: `git pull`, run `npm run build` in `frontend/` if the frontend changed, then `sudo systemctl restart f1-points-engine`.
 
 ---
 
@@ -461,9 +396,9 @@ journalctl -u check-sync-drift -n 50
 
 ## Roadmap
 
-See [ROADMAP.MD](ROADMAP.MD) for the full phased plan.
+See [ROADMAP.md](ROADMAP.md) for the full phased plan.
 
-- **Phase 1** ✅ — Team optimizer, live race tracker, chip advisor, standings, xP engine
+- **Phase 1** ✅ — Team optimizer, chip advisor, standings, xP engine
 - **Phase 2** ✅ — Circuit intelligence, differential finder, form vs luck detector, teammate comparison, transfer planner
 - **Phase 3** ✅ — Calendar fixes, Monte Carlo title odds simulator (real WDC baseline) with pace sliders, Help FAQ page
 - **Phase 4** 🔮 — Future: ML chip advisor, multi-user leagues, price prediction model, mobile PWA
@@ -492,21 +427,3 @@ cd frontend && npm run build
 ## License
 
 MIT — see [LICENSE](LICENSE).
-
-```
-Copyright (c) 2025 F1 Points Engine contributors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-```
