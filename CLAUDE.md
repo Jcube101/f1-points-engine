@@ -283,7 +283,7 @@ curl "http://localhost:8000/api/transfers/plan?drivers=VER,NOR" | python3 -c "im
 ```bash
 cd backend && pytest
 ```
-Expect **257 passing**, 0 failures (`pytest` / `pytest-asyncio` are in `requirements.txt`).
+Expect **264 passing**, 0 failures (`pytest` / `pytest-asyncio` are in `requirements.txt`).
 
 **New season** (no config change needed)
 The sync moves the app on by itself when Jolpica's current season changes, or when
@@ -323,7 +323,7 @@ On the Pi these run automatically via systemd timers: `f1-sync` weekly
 (Tuesday 06:00 IST — a day after Monday to buffer Sunday races in Americas
 time zones that can finish after Monday 00:30 UTC, e.g. Las Vegas), and
 `check-sync-drift` daily. See the README "Post-race sync" section for
-install + `journalctl -u f1-sync` / `journalctl -u f1-sync-drift` logs.
+install + `journalctl -u f1-sync` / `journalctl -u check-sync-drift` logs.
 Sync status is exposed at `GET /api/sync/status`.
 
 > **Scheduling note:** scheduled maintenance (the post-race result sync and

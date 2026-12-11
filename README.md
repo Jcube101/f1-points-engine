@@ -31,7 +31,7 @@ F1 Points Engine is an open-source fantasy F1 tool that helps you win your fanta
 |---|---|
 | **Race Calendar Fix** | 2026 calendar is 23 rounds (Saudi removed; Bahrain held at Sepang as Round 16). Madrid GP (Round 14, "Spanish GP" at Madring, street) is a separate race from Barcelona (Round 7). Sprints: China, Miami, Canada, Britain, Netherlands, Singapore. `seed_races()` updates existing rows, not just inserts |
 | **Title Race — Live Standings** | Championship Standings section with WDC points bar chart (top 10, team-coloured). WDC points fetched from Jolpica |
-| **Title Race — Monte Carlo Simulator** | `POST /api/simulator/title-odds` runs 10,000 simulations of the remaining season using each driver's last 5 race results weighted by recency (50/30/20%), with the **real 2026 WDC points** as the championship baseline (after 7 rounds Antonelli is ~76.7% title favourite). Results cached 1 hour. Frontend shows horizontal win-probability bars + plain-English scenario summary |
+| **Title Race — Monte Carlo Simulator** | `POST /api/simulator/title-odds` runs 10,000 simulations of the remaining season using each driver's last 5 race results weighted by recency (50/30/20%), with the **real WDC points** as the championship baseline. Once those points include the last round, it names the champion instead of simulating. Results cached 1 hour. Frontend shows horizontal win-probability bars + plain-English scenario summary |
 | **Pace Sliders** | Interactive 0.5×–1.5× pace multipliers for top 5 drivers. Debounced (350ms) re-simulation for instant "what-if" exploration |
 | **Help Page** | Accordion FAQ with 6 sections: Getting Started, Scoring Rules, Chips & Strategy, Team Optimizer, Intelligence Features, Title Race Calculator. Smooth CSS transitions, mobile-friendly |
 
@@ -451,7 +451,7 @@ sudo systemctl start check-sync-drift.service
 
 # Check logs
 journalctl -u f1-sync -n 50
-journalctl -u f1-sync-drift -n 50
+journalctl -u check-sync-drift -n 50
 ```
 
 > Note: the scripts use the project venv at `.venv`. If you run them by hand,
