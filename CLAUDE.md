@@ -146,6 +146,7 @@ frontend/tailwind.config.ts      ← xs breakpoint (390px), scrollbar-none utili
 - 2026 calendar is 23 rounds (no Saudi; "Bahrain GP in Malaysia" at Sepang is R16, added mid-season; Barcelona GP R7 and the new Madrid "Spanish GP" R14 are distinct; "Brazilian GP" replaces "São Paulo GP"). 2026 circuit types live in `CIRCUIT_TYPES_2026` (separate from 2025's `CIRCUIT_TYPES`)
 - Races are identified by date + name, never by round number (rounds shift when the calendar changes). `backend/scripts/calendar_reconcile.py` keeps the `races` table in step with Jolpica on every sync
 - Order results chronologically by `Race.date` (use `backend/data/queries.driver_points`), never by `race_id` — a race added mid-season gets the highest id
+- `race_results` is unique on `(race_id, driver_id)` (`uq_race_results_race_driver`). `create_all()` adds it to new databases only; an older one needs `CREATE UNIQUE INDEX uq_race_results_race_driver ON race_results (race_id, driver_id);`
 - Stand-in drivers found in Jolpica results are added at `price=0` by the sync (e.g. HIR, CAM)
 - Mid-season swap: `get_2025_constructor(code, round_num)` in seed.py handles LAW/TSU — LAW at Red Bull rounds 1–2, TSU at Red Bull rounds 3–24
 - Driver prices should match official 2026 F1 Fantasy opening prices (see `DRIVER_PRICES` in seed.py)
@@ -279,7 +280,7 @@ curl "http://localhost:8000/api/transfers/plan?drivers=VER,NOR" | python3 -c "im
 ```bash
 cd backend && pytest
 ```
-Expect **215 passing**, 0 failures (`pytest` / `pytest-asyncio` are in `requirements.txt`).
+Expect **223 passing**, 0 failures (`pytest` / `pytest-asyncio` are in `requirements.txt`).
 
 **Sync new race results (post-race)**
 ```bash
@@ -290,18 +291,19 @@ Expect **215 passing**, 0 failures (`pytest` / `pytest-asyncio` are in `requirem
 # rounds every run, so a post-race FIA amendment (steward penalty, a DSQ
 # overturned on appeal, a reinstated position) gets picked up even after a
 # round was first marked synced. Standalone — does NOT start FastAPI.
-# Exit 0 ok / 1 on failure.
-.venv/bin/python backend/scripts/sync_results.py
-.venv/bin/python backend/scripts/sync_results.py --dry-run   # preview, no writes
-.venv/bin/python backend/scripts/sync_results.py --recheck-all   # re-verify every round
+# Exit 0 ok / 1 on failure. Run by hand under the same flock the units use, so a
+# manual run cannot overlap a timer run.
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/sync_results.py
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/sync_results.py --dry-run   # preview, no writes
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/sync_results.py --recheck-all   # re-verify every round
 
 # Lighter, more frequent safety net: flags (and with --fix, immediately
 # remediates) any difference between the stored and Jolpica calendars (name/date
 # per round), and any completed round not yet backed by real data — catches a
 # transient Jolpica hiccup during sync_results.py's fetch for an
 # already-run round, without waiting for next week's full sync.
-.venv/bin/python backend/scripts/check_sync_drift.py
-.venv/bin/python backend/scripts/check_sync_drift.py --fix
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/check_sync_drift.py
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/check_sync_drift.py --fix
 ```
 On the Pi these run automatically via systemd timers: `f1-sync` weekly
 (Tuesday 06:00 IST — a day after Monday to buffer Sunday races in Americas

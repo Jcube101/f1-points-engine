@@ -185,7 +185,7 @@ Tables created automatically by SQLAlchemy `create_all()` on startup:
 | `constructors` | 11 teams (2026 grid, including Cadillac and Audi) |
 | `drivers` | 24 seeded (22 active + TSU + DOO retained for 2025 history, `price=0`); the sync adds stand-ins at `price=0` |
 | `races` | 47 races (24 rounds 2025 + 23 rounds 2026) |
-| `race_results` | Qualifying pos, race pos, sprint pos, DNF/DSQ/fastest lap per driver per race; `data_source` flags each row (`jolpica` / `real` / `generated`) |
+| `race_results` | Qualifying pos, race pos, sprint pos, DNF/DSQ/fastest lap per driver per race; `data_source` flags each row (`jolpica` / `real` / `generated`); unique on (`race_id`, `driver_id`) |
 | `fantasy_points` | Computed fantasy point totals per driver per race |
 | `driver_circuit_profiles` | Per-driver average pts by circuit type (street / power / balanced) — 72 rows |
 | `sync_logs` | One row per post-race sync run (`synced_at`, `rounds_synced`, `success`) |
@@ -394,6 +394,7 @@ profiles, and records a `SyncLog` row.
   by default; `--fix` remediates immediately by invoking the same sync logic.
   `systemd/check-sync-drift.timer` runs it daily (`--fix`) so that window is hours,
   not up to a week.
+- Both units run under one `flock`, so the two jobs never write at the same time.
 - `GET /api/sync/status` — reports `last_sync`, `last_round_synced`, `rounds_in_db`,
   `next_round`/`next_round_name`/`next_round_date`, and `status`
   (`up_to_date` | `behind` | `no_data`).
@@ -405,26 +406,29 @@ sudo cp systemd/check-sync-drift.service systemd/check-sync-drift.timer /etc/sys
 sudo systemctl daemon-reload
 sudo systemctl enable --now f1-sync.timer
 sudo systemctl enable --now check-sync-drift.timer
+# After changing an installed unit: daemon-reload, then restart the timers
+sudo systemctl restart f1-sync.timer check-sync-drift.timer
 systemctl list-timers f1-sync.timer check-sync-drift.timer
 ```
 
 ### Operate
 ```bash
+# Manual runs use the same lock as the units, so they cannot overlap a timer run
 # Trigger a manual sync now
-.venv/bin/python backend/scripts/sync_results.py
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/sync_results.py
 
 # Preview what would change without writing to the DB
-.venv/bin/python backend/scripts/sync_results.py --dry-run
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/sync_results.py --dry-run
 
 # Re-verify every synced round (picks up amendments older than the last 3)
-.venv/bin/python backend/scripts/sync_results.py --recheck-all
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/sync_results.py --recheck-all
 
 # Run the systemd job immediately (instead of waiting for Tuesday)
 sudo systemctl start f1-sync.service
 
 # Check for drift right now (report-only), or detect + fix immediately
-.venv/bin/python backend/scripts/check_sync_drift.py
-.venv/bin/python backend/scripts/check_sync_drift.py --fix
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/check_sync_drift.py
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/scripts/check_sync_drift.py --fix
 sudo systemctl start check-sync-drift.service
 
 # Check logs

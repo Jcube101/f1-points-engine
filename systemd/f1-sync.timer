@@ -1,6 +1,5 @@
 [Unit]
 Description=F1 Points Engine — weekly post-race sync (Tuesday 06:00 IST)
-Requires=f1-sync.service
 
 [Timer]
 # Tuesday, not Monday: some Sunday races in Americas time zones (esp. Las

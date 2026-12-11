@@ -3,7 +3,7 @@
 from datetime import datetime
 from sqlalchemy import (
     Column, Integer, String, Float, Boolean, DateTime,
-    ForeignKey, Text
+    ForeignKey, Text, Index
 )
 from sqlalchemy.orm import relationship
 from backend.db.database import Base
@@ -58,6 +58,10 @@ class Race(Base):
 
 class RaceResult(Base):
     __tablename__ = "race_results"
+    # One row per driver per race weekend (it holds quali, sprint and race).
+    __table_args__ = (
+        Index("uq_race_results_race_driver", "race_id", "driver_id", unique=True),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     race_id = Column(Integer, ForeignKey("races.id"), nullable=False)

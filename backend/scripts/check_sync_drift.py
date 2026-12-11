@@ -76,7 +76,7 @@ def main() -> int:
             return 0
 
         for issue in calendar:
-            logger.warning("Calendar drift: %s", issue)
+            logger.warning("Calendar drift: %s", issue.splitlines()[0])
         if drifted:
             logger.warning("Drift detected: round(s) %s completed but not yet synced with real data.", drifted)
         if not args.fix:
@@ -94,10 +94,10 @@ def main() -> int:
 
         calendar, drifted = asyncio.run(_check(db))
         if calendar or drifted or not summary["success"]:
-            logger.error("Remediation incomplete — calendar: %s, rounds: %s, errors: %s",
-                         calendar, drifted, summary["errors"])
+            logger.error("Remediation incomplete")
             print("\nDRIFT: could not fully remediate:")
-            for issue in calendar + summary["errors"]:
+            unreported = [c for c in calendar if f"CALENDAR: {c}" not in summary["errors"]]
+            for issue in unreported + summary["errors"]:
                 print(f"  - {issue}")
             if drifted:
                 print(f"  - round(s) {drifted} still unsynced")

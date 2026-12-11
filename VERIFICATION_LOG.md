@@ -143,3 +143,49 @@ Circuit profiles were rebuilt from all seasons, as that code path always does.
   together, and nothing locks against concurrent runs.
 - Title odds weight recent rounds by stored `xp_score`, falling back to raw points. The
   re-synced R16-R22 now use raw points, because xP is only written on the latest round.
+
+## 2026-12-11: follow-ups (overlapping jobs, unique index, error messages)
+
+### Why the two jobs ran at the same moment
+
+Each timer had `Requires=<its service>`, so starting the timer started the job. At boot
+both timers start, and both jobs with them. Confirmed with throwaway user units: with
+`Requires=` the service ran as soon as the timer started, without it it did not.
+The calendar schedules were never close (sync Tuesday 00:30 UTC, drift check daily
+12:00 UTC), so they are unchanged.
+
+Fix: remove `Requires=`, run both services under one `flock`, and order the drift check
+after the sync.
+
+### Unique index
+
+`race_results` has no session-type column (one row holds quali, sprint and race), so the
+index is on (`race_id`, `driver_id`). Checked for duplicates (0), backed up to
+`f1_engine.db.bak-20261211-135137`, then created `uq_race_results_race_driver`.
+986 rows before and after; a duplicate insert is refused.
+
+The sync updates an existing row in place and upserts new ones, so a conflict becomes an
+update and the points are recomputed.
+
+`races` has no unique constraint. Two runs outside the lock could still both create a
+newly added race, which the next run would report with the row to delete.
+
+The updated unit files are not installed yet: that needs sudo.
+
+### Stand-in prices (researched, not applied)
+
+Prices are fixed round-1 prices typed into `DRIVER_PRICES` in `seed.py`. The official
+feed (`fantasy.formula1.com/feeds/drivers/<round>_en.json`) lists both stand-ins:
+
+| Driver | Debut price | Round 23 price | Selectable in the official game at round 23 |
+|---|---|---|---|
+| Hirakawa | $6.0M (R19) | $6.6M | no |
+| Camara | $6.0M (R20) | $4.2M | yes |
+
+Price 0 does not distort anything today: every value, optimizer, transfer and driver
+list filters `price > 0`. On a scratch copy with both at $6.0M, Hirakawa ranked first
+for value after one race, and the Haas card listed four drivers.
+
+Also seen, unchanged: the feed marks Ocon unselectable from round 19 (the app still
+offers Ocon), and its round-1 prices differ from `seed.py` for Lawson (6.5 vs 6.4),
+Bortoleto (6.4 vs 6.5) and Bottas (5.9 vs 5.8).

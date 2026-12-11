@@ -10,10 +10,13 @@ already-synced rounds are skipped and new ones are stored.
 """
 
 import asyncio
+import re
+from pathlib import Path
 
 import httpx
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -488,3 +491,121 @@ class TestRateLimit:
 
         assert asyncio.run(ergast_client._get("/2026")) == {"ok": True}
         assert waits == [7.0]
+
+
+class TestConcurrentWrite:
+    """Another process stores the same driver/race between our lookup and insert."""
+
+    @pytest.fixture()
+    def racing(self, tmp_path, monkeypatch):
+        """File DB (two real connections) where a rival writes first. Returns a Session."""
+        engine = create_engine(f"sqlite:///{tmp_path}/race.db")
+        Base.metadata.create_all(bind=engine)
+        make = sessionmaker(bind=engine, autoflush=False)
+        with make() as setup:
+            setup.add(Constructor(id=1, name="Red Bull Racing", code="RED_BULL", price=1))
+            setup.add(Driver(id=1, name="Max Verstappen", code="VER", team_id=1, price=1))
+            setup.add(Race(id=1, name=AUSTRALIA[0], circuit="x", country="x",
+                           date=AUSTRALIA[1], round_number=1, season=2026))
+            setup.commit()
+        lookup = seed._find_result
+
+        def rival_writes_after_lookup(db, race_id, driver_id):
+            found = lookup(db, race_id, driver_id)
+            with make() as rival:
+                _add_result(rival, race_id=1, driver_id=1, pos=5, pts=999.0)
+            return found
+
+        monkeypatch.setattr(seed, "_find_result", rival_writes_after_lookup)
+        with make() as session:
+            yield session
+
+    def test_conflict_updates_the_row_and_recomputes_points(self, racing):
+        rows = [_row("VER", "red_bull", quali=1, race=1, grid=1)]
+
+        assert seed.store_2026_round(racing, 1, rows, {"VER": 1}) == 1
+        racing.commit()
+
+        assert racing.query(RaceResult).one().race_pos == 1
+        assert racing.query(FantasyPoints).one().total_pts == 35.0   # P1 quali + P1 race
+
+    def test_conflicting_placeholder_leaves_the_real_row(self, racing):
+        fake = _row("VER", "red_bull", quali=9, race=9, grid=9)
+        fake["data_source"] = "generated"
+
+        assert seed.store_2026_round(racing, 1, [fake], {"VER": 1}) == 0
+        racing.commit()
+
+        assert racing.query(RaceResult).one().race_pos == 5
+        assert racing.query(FantasyPoints).one().total_pts == 999.0
+
+
+def test_database_refuses_a_second_result_for_the_same_driver_and_race(db):
+    with pytest.raises(IntegrityError):
+        _add_result(db, race_id=1, driver_id=1, pos=2)
+
+
+class TestRescheduleMessage:
+    def _run_fix(self, db, message):
+        """Execute the UPDATE/DELETE statements the message tells the user to run."""
+        sql = re.search(r'^    sqlite3 \S+ "((?:UPDATE|DELETE).*)"$', message, re.M).group(1)
+        for statement in filter(str.strip, sql.split(";")):
+            db.execute(text(statement))
+        db.commit()
+
+    @pytest.mark.parametrize("changed,command", [
+        (("Chinese Grand Prix", "2026-03-16"),
+         "UPDATE races SET date='2026-03-16' WHERE id=2;"),
+        (("People's Grand Prix", "2026-03-15"),
+         "UPDATE races SET name='People''s Grand Prix' WHERE id=2;"),
+    ])
+    def test_message_names_the_row_and_its_command_fixes_it(
+        self, db, monkeypatch, changed, command,
+    ):
+        _add_result(db, race_id=2, driver_id=2, pos=1)
+        calendar = [AUSTRALIA, changed, JAPAN]
+        _patch_jolpica(monkeypatch, latest_round=1, calendar=calendar,
+                       round_rows={1: [_r1_unchanged_row()], 2: [_row("NOR", "mclaren", 1, 1, 1)]})
+
+        [message] = _run(db)["errors"]
+
+        assert "races id=2:" in message and "1 results" in message
+        assert command in message
+        assert ".backup" in message and "flock" in message
+
+        self._run_fix(db, message)
+        summary = _run(db)
+        assert summary["errors"] == []
+        assert db.query(Race).filter_by(id=2).one().name == changed[0]
+        assert db.query(RaceResult).filter_by(race_id=2).count() == 1
+
+    def test_vanished_race_with_results_gives_delete_command_for_that_row(self, db, monkeypatch):
+        _add_result(db, race_id=2, driver_id=2, pos=1)
+        _patch_jolpica(monkeypatch, latest_round=2, calendar=[AUSTRALIA, JAPAN],
+                       round_rows={1: [_r1_unchanged_row()],
+                                   2: [_row("NOR", "mclaren", 1, 1, 1)]})
+
+        [message] = _run(db)["errors"]
+        assert "races id=2 (1 results)" in message
+        assert "DELETE FROM races WHERE id=2;" in message
+
+        delete = message[message.index("If the race never happened"):]
+        self._run_fix(db, delete)
+        assert _run(db)["errors"] == []
+        assert _calendar_rows(db) == [(1, AUSTRALIA[0]), (2, JAPAN[0])]
+
+
+class TestSystemdUnits:
+    UNITS = Path(__file__).resolve().parents[2] / "systemd"
+
+    def test_both_jobs_share_one_flock(self):
+        locks = set()
+        for name in ("f1-sync", "check-sync-drift"):
+            unit = (self.UNITS / f"{name}.service").read_text()
+            [line] = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
+            locks.add(re.match(r"ExecStart=/usr/bin/flock -w \d+ (\S+) ", line).group(1))
+        assert len(locks) == 1
+
+    def test_timers_do_not_start_their_service_when_they_start(self):
+        for name in ("f1-sync", "check-sync-drift"):
+            assert "Requires=" not in (self.UNITS / f"{name}.timer").read_text()

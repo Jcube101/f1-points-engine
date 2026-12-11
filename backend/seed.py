@@ -23,6 +23,7 @@ import sys
 # Ensure the project root is on the path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 from backend.db.database import engine, init_db, SessionLocal
 from backend.data.queries import driver_points
@@ -885,6 +886,11 @@ def _create_stand_in(db: Session, res: dict) -> int | None:
     return driver.id
 
 
+def _find_result(db: Session, race_id: int, driver_id: int) -> RaceResult | None:
+    """The stored result for one driver in one race, if any."""
+    return db.query(RaceResult).filter_by(race_id=race_id, driver_id=driver_id).first()
+
+
 def store_2026_round(
     db: Session,
     race_id: int,
@@ -908,6 +914,8 @@ def store_2026_round(
     (they did not take part) is deleted along with its FantasyPoints.
     A driver code missing from `driver_code_map` is added at price 0 if
     `create_missing_drivers`, otherwise skipped with a warning.
+    If another process stores the same driver and race first, the unique index on
+    race_results turns this write into an update of that row.
     Does NOT commit; the caller commits. Returns the number of FantasyPoints
     rows inserted, amended or removed.
     """
@@ -931,37 +939,45 @@ def store_2026_round(
         if not constructor_id:
             continue
 
-        existing = db.query(RaceResult).filter_by(race_id=race_id, driver_id=driver_id).first()
-        if existing:
-            if existing.data_source in REAL_DATA_SOURCES and (
-                res["data_source"] not in REAL_DATA_SOURCES  # never replace real with a placeholder
-                or not _result_changed(existing, res)
-            ):
-                continue
-            db.query(FantasyPoints).filter_by(race_id=race_id, driver_id=driver_id).delete()
-            db.delete(existing)
-            db.flush()
+        is_real = res["data_source"] in REAL_DATA_SOURCES
+        existing = _find_result(db, race_id, driver_id)
+        if existing and existing.data_source in REAL_DATA_SOURCES and (
+            not is_real  # never replace real with a placeholder
+            or not _result_changed(existing, res)
+        ):
+            continue
 
-        db.add(RaceResult(
-            race_id=race_id,
-            driver_id=driver_id,
-            constructor_id=constructor_id,
-            qualifying_pos=res["quali_pos"],
-            race_pos=res["race_pos"],
-            sprint_pos=res["sprint_pos"],
-            grid_pos=res["grid"],
-            dnf=res["dnf"],
-            dsq=res["dsq"],
-            fastest_lap=res["fastest_lap"],
-            driver_of_day=False,  # not exposed by Ergast/Jolpica
-            positions_gained_quali=0,
-            positions_gained_race=res["positions_gained_race"],
-            overtakes=res["overtakes"],
-            q2_reached=res["q2_reached"],
-            q3_reached=res["q3_reached"],
-            data_source=res["data_source"],
-        ))
-        db.flush()
+        values = {
+            "constructor_id": constructor_id,
+            "qualifying_pos": res["quali_pos"],
+            "race_pos": res["race_pos"],
+            "sprint_pos": res["sprint_pos"],
+            "grid_pos": res["grid"],
+            "dnf": res["dnf"],
+            "dsq": res["dsq"],
+            "fastest_lap": res["fastest_lap"],
+            "driver_of_day": False,  # not exposed by Ergast/Jolpica
+            "positions_gained_quali": 0,
+            "positions_gained_race": res["positions_gained_race"],
+            "overtakes": res["overtakes"],
+            "q2_reached": res["q2_reached"],
+            "q3_reached": res["q3_reached"],
+            "data_source": res["data_source"],
+        }
+        if existing:
+            for column, value in values.items():
+                setattr(existing, column, value)
+            db.flush()
+        else:
+            # Upsert: a concurrent run may have inserted this row since the lookup.
+            statement = sqlite_insert(RaceResult).values(
+                race_id=race_id, driver_id=driver_id, **values,
+            ).on_conflict_do_update(
+                set_=values,
+                where=None if is_real else RaceResult.data_source.notin_(REAL_DATA_SOURCES),
+            )
+            if not db.execute(statement).rowcount:
+                continue
 
         # Fantasy points via the scoring engine (same path as 2025 seeding).
         q_pts = qualifying_position_points(res["quali_pos"], res["dsq"])
@@ -976,17 +992,19 @@ def store_2026_round(
             s_pts += float(sprint_bonus_points(0, 0))
         total = q_pts + q_bonus + r_pts + r_bonus + s_pts
 
-        if not db.query(FantasyPoints).filter_by(race_id=race_id, driver_id=driver_id).first():
-            db.add(FantasyPoints(
-                race_id=race_id,
-                driver_id=driver_id,
-                qualifying_pts=float(q_pts + q_bonus),
-                sprint_pts=float(s_pts),
-                race_pts=float(r_pts + r_bonus),
-                total_pts=float(total),
-                xp_score=0.0,
-            ))
-            inserted += 1
+        # Replace, never keep: stored points may predate this result.
+        db.query(FantasyPoints).filter_by(race_id=race_id, driver_id=driver_id).delete()
+        db.add(FantasyPoints(
+            race_id=race_id,
+            driver_id=driver_id,
+            qualifying_pts=float(q_pts + q_bonus),
+            sprint_pts=float(s_pts),
+            race_pts=float(r_pts + r_bonus),
+            total_pts=float(total),
+            xp_score=0.0,
+        ))
+        db.flush()
+        inserted += 1
 
     if rows and all(r["data_source"] in REAL_DATA_SOURCES for r in rows):
         entered = {driver_code_map.get(r["code"]) for r in rows}
