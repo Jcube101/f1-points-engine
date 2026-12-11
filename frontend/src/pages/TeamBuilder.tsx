@@ -7,6 +7,8 @@ import DriverCard from '../components/DriverCard'
 import ConstructorCard from '../components/ConstructorCard'
 import TeammateModal from '../components/TeammateModal'
 import TeamSummary from '../components/TeamSummary'
+import LoadError from '../components/LoadError'
+import Skeleton from '../components/Skeleton'
 import type { Driver, Constructor, AssetResult } from '../lib/types'
 
 type OptimizeMode = 'max_points' | 'best_value'
@@ -21,8 +23,11 @@ export default function TeamBuilder() {
   const [teammateModalId, setTeammateModalId] = useState<number | null>(null)
   const [transferPlanOpen, setTransferPlanOpen] = useState(false)
 
-  const { data: drivers = [] } = useQuery({ queryKey: ['drivers'], queryFn: fetchDrivers })
-  const { data: constructors = [] } = useQuery({ queryKey: ['constructors'], queryFn: fetchConstructors })
+  const driversQuery = useQuery({ queryKey: ['drivers'], queryFn: fetchDrivers })
+  const constructorsQuery = useQuery({ queryKey: ['constructors'], queryFn: fetchConstructors })
+  const drivers = driversQuery.data ?? []
+  const constructors = constructorsQuery.data ?? []
+  const activeQuery = activeTab === 'drivers' ? driversQuery : constructorsQuery
 
   const team = useTeam()
   const { loading, result, error, runOptimizer } = useOptimizer()
@@ -48,7 +53,8 @@ export default function TeamBuilder() {
   )
 
   function handleLoadOptimized() {
-    if (!result) return
+    // Without both lists the optimised picks match nothing and would empty the team.
+    if (!result || !driversQuery.data || !constructorsQuery.data) return
     const optimized = result[optimizeMode]
     const selectedDrivers = optimized.drivers
       .map((a: AssetResult) => drivers.find((d) => d.id === a.id))
@@ -227,7 +233,17 @@ export default function TeamBuilder() {
             </label>
           )}
 
-          {activeTab === 'drivers' ? (
+          {!activeQuery.data ? (
+            activeQuery.isError ? (
+              <LoadError message={`Couldn't load ${activeTab}.`} onRetry={() => activeQuery.refetch()} />
+            ) : (
+              <div role="status" aria-label={`Loading ${activeTab}`} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {Array.from({ length: 6 }, (_, i) => (
+                  <Skeleton key={i} className="h-[72px]" />
+                ))}
+              </div>
+            )
+          ) : activeTab === 'drivers' ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {filteredDrivers.length === 0 && showDifferentialsOnly ? (
                 <p className="col-span-2 text-gray-500 text-sm py-4 text-center">

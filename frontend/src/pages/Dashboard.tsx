@@ -1,10 +1,16 @@
+import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { fetchDrivers, fetchRaces } from '../lib/api'
+import LoadError from '../components/LoadError'
+import Skeleton from '../components/Skeleton'
 
 export default function Dashboard() {
-  const { data: drivers = [] } = useQuery({ queryKey: ['drivers'], queryFn: fetchDrivers })
-  const { data: races = [] } = useQuery({ queryKey: ['races'], queryFn: () => fetchRaces() })
+  const driversQuery = useQuery({ queryKey: ['drivers'], queryFn: fetchDrivers })
+  const racesQuery = useQuery({ queryKey: ['races'], queryFn: () => fetchRaces() })
+  const drivers = driversQuery.data ?? []
+  const races = racesQuery.data ?? []
+  const loadFailed = driversQuery.isLoadingError || racesQuery.isLoadingError
 
   const topDrivers = [...drivers].sort((a, b) => b.xp - a.xp).slice(0, 5)
   const today = new Date()
@@ -16,24 +22,41 @@ export default function Dashboard() {
     ? Math.max(0, Math.ceil((new Date(nextRace.date).getTime() - today.getTime()) / 86_400_000))
     : null
 
+  // A stat without data pulses, or reads "—" after a failure: never a made-up zero.
+  const stat = (query: { data: unknown; isError: boolean }, value: ReactNode) => {
+    if (query.data) return value
+    return query.isError ? '—' : <Skeleton className="h-6 w-12" />
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <h1 className="text-2xl font-bold text-white">Dashboard</h1>
       </div>
 
+      {loadFailed && (
+        <LoadError
+          message="Couldn't load the dashboard data."
+          onRetry={() => {
+            driversQuery.refetch()
+            racesQuery.refetch()
+          }}
+        />
+      )}
+
       {/* Stats row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-        <StatCard label="Drivers" value={drivers.length} />
-        <StatCard label="Races in Season" value={races.length} />
-        <StatCard label="Races Remaining" value={allUpcoming.length} />
+        <StatCard label="Drivers" value={stat(driversQuery, drivers.length)} />
+        <StatCard label="Races in Season" value={stat(racesQuery, races.length)} />
+        <StatCard label="Races Remaining" value={stat(racesQuery, allUpcoming.length)} />
         <StatCard
-          label={seasonStarted ? 'Next Race' : 'Season Starts'}
-          value={
+          label={!racesQuery.data || seasonStarted ? 'Next Race' : 'Season Starts'}
+          value={stat(
+            racesQuery,
             nextRace
               ? `${nextRace.name.replace(' Grand Prix', ' GP')} — R${nextRace.round_number}`
-              : 'Season over'
-          }
+              : 'Season over',
+          )}
           subtitle={daysUntil !== null ? `In ${daysUntil} day${daysUntil === 1 ? '' : 's'}` : undefined}
           small
         />
@@ -44,6 +67,7 @@ export default function Dashboard() {
         <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
           <h2 className="font-bold text-white mb-3">Top Expected Points (xP)</h2>
           <div className="space-y-2">
+            {!driversQuery.data && <ListPlaceholder rows={5} failed={driversQuery.isError} />}
             {topDrivers.map((d, i) => (
               <div key={d.id} className="flex items-center gap-3">
                 <span className="text-gray-500 text-xs w-4">{i + 1}</span>
@@ -69,7 +93,9 @@ export default function Dashboard() {
         {/* Upcoming Races */}
         <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
           <h2 className="font-bold text-white mb-3">Upcoming Races</h2>
-          {upcomingRaces.length === 0 ? (
+          {!racesQuery.data ? (
+            <ListPlaceholder rows={3} failed={racesQuery.isError} />
+          ) : upcomingRaces.length === 0 ? (
             <p className="text-gray-400 text-sm">Season complete</p>
           ) : (
             <div className="space-y-3">
@@ -115,7 +141,18 @@ export default function Dashboard() {
   )
 }
 
-function StatCard({ label, value, small, subtitle }: { label: string; value: string | number; small?: boolean; subtitle?: string }) {
+function ListPlaceholder({ rows, failed }: { rows: number; failed: boolean }) {
+  if (failed) return <p className="text-gray-400 text-sm">Not available.</p>
+  return (
+    <div role="status" aria-label="Loading" className="space-y-2">
+      {Array.from({ length: rows }, (_, i) => (
+        <Skeleton key={i} className="h-5 w-full" />
+      ))}
+    </div>
+  )
+}
+
+function StatCard({ label, value, small, subtitle }: { label: string; value: ReactNode; small?: boolean; subtitle?: string }) {
   return (
     <div className="bg-gray-800 rounded-lg p-4 border border-gray-700">
       <p className="text-xs text-gray-400">{label}</p>

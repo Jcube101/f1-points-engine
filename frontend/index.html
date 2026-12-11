@@ -7,7 +7,13 @@
     <title>F1 Points Engine</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- Shown while the app downloads; React replaces it on first render. -->
+      <div role="status" class="min-h-screen flex flex-col items-center justify-center gap-4">
+        <div class="h-10 w-10 animate-spin rounded-full border-4 border-red-600 border-t-transparent"></div>
+        <p class="text-sm text-gray-400">Loading F1 Points Engine…</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
