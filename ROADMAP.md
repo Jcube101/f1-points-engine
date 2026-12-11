@@ -122,6 +122,19 @@ The app is optimised for use during live race weekends on a phone:
 
 ---
 
+## Known Issues
+
+- **[before 2027 R1] Chip Advisor does nothing when no race is upcoming.** "Get Recommendation"
+  sends no request and shows no message, although the race list appears to have round 1
+  selected. Picking a race by hand works. `ChipAdvisor.tsx` finds no `nextRace`. It happens
+  now, in the off-season, stops once the 2027 calendar loads, and returns from the 2027
+  finale day.
+- **Title Race standings chart labels only every other bar**, so the championship leader's
+  bar has no name. `TitleRace.tsx`: Recharts skips category ticks by default; `interval={0}`
+  on the `YAxis` is the likely fix.
+
+---
+
 ## Phase 4: Future Ideas (Unscheduled)
 
 Includes the deferred Phase 3 stretch goals (Scenario Builder, Championship Math Panel, Season Replay) plus:
@@ -134,4 +147,4 @@ Includes the deferred Phase 3 stretch goals (Scenario Builder, Championship Math
 
 ---
 
-*Roadmap version: 1.5 | Last updated: July 2026*
+*Roadmap version: 1.6 | Last updated: December 2026*
