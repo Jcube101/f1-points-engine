@@ -16,6 +16,7 @@ env/
 *.db
 *.sqlite
 *.sqlite3
+*.db.bak*
 
 # Environment
 .env
@@ -42,3 +43,4 @@ Thumbs.db
 # Local-only notes (kept locally, not tracked)
 Audit_Jun_19.md
 TEST_PLAN.md
+VERIFICATION_LOG.md

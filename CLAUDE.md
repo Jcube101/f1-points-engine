@@ -19,7 +19,7 @@ F1 Points Engine is an open source web app that helps F1 fans win their fantasy 
 ## Current Phase
 
 **Phase 1 + Phase 2 Intelligence Layer + Phase 3 Championship Simulator** are complete and stable.
-See `ROADMAP.MD` for detail. The Phase 3 Title Odds Calculator (Monte Carlo) is live at
+See `ROADMAP.md` for detail. The Phase 3 Title Odds Calculator (Monte Carlo) is live at
 `/api/simulator/title-odds` and the `/title-race` page; its championship baseline uses **real WDC
 points** fetched from Jolpica, not fantasy totals. Phase 3 Scenario Builder / Championship Math /
 Season Replay remain future work — do not build those unless explicitly instructed.
@@ -37,7 +37,7 @@ Season Replay remain future work — do not build those unless explicitly instru
 | Database | SQLite via SQLAlchemy |
 | Optimizer | PuLP |
 | HTTP client | httpx (async) |
-| Deployment | Raspberry Pi 5 8GB — FastAPI on port 8011 + Cloudflare Tunnel (production, always-on). Railway config retained as a dev/alt option |
+| Deployment | Raspberry Pi 5 8GB — FastAPI on port 8011 + Cloudflare Tunnel (production, always-on) |
 
 ---
 
@@ -148,7 +148,8 @@ frontend/tailwind.config.ts      ← xs breakpoint (390px), scrollbar-none utili
 - Races are identified by date + name, never by round number (rounds shift when the calendar changes). `backend/scripts/calendar_reconcile.py` keeps the `races` table in step with Jolpica on every sync
 - Order results chronologically by `Race.date` (use `backend/data/queries.driver_points`), never by `race_id` — a race added mid-season gets the highest id
 - `race_results` is unique on `(race_id, driver_id)` (`uq_race_results_race_driver`). `create_all()` adds it to new databases only; an older one needs `CREATE UNIQUE INDEX uq_race_results_race_driver ON race_results (race_id, driver_id);`
-- Drivers the official game blocks from selection are listed in `UNAVAILABLE_2026` in seed.py and held at price 0 (OCO, from round 19)\n- Stand-in drivers found in Jolpica results are added at `price=0` by the sync (e.g. HIR, CAM)
+- Drivers the official game blocks from selection are listed in `UNAVAILABLE_2026` in seed.py and held at price 0 (OCO, from round 19)
+- Stand-in drivers found in Jolpica results are added at `price=0` by the sync (e.g. HIR, CAM)
 - Mid-season swap: `get_2025_constructor(code, round_num)` in seed.py handles LAW/TSU — LAW at Red Bull rounds 1–2, TSU at Red Bull rounds 3–24
 - Driver prices should match official 2026 F1 Fantasy opening prices (see `DRIVER_PRICES` in seed.py)
 - **Never hardcode the current season.** It is `queries.current_season(db)`: the newest season with a calendar in `races`. The frontend omits `season` to get it (`/api/seasons` lists them). The only season literals left label data (seed.py tables and `ROSTER_SEASON`, the 2025 history)
@@ -221,15 +222,6 @@ xP is shown on driver cards and used as the optimizer's projected score input.
 - Frontend: served as StaticFiles from `frontend/dist/`
 - No cold starts, always-on
 - To deploy changes: `git pull` → `npm run build` (if frontend changed) → `sudo systemctl restart f1-points-engine`
-
-### Railway (alternative / dev)
-`railway.toml` + root `Dockerfile` — single service. FastAPI serves the built React app
-as static files (`frontend/dist/`) from `/`, API from `/api/*`.
-
-```bash
-# Simulate Railway build locally:
-./build.sh
-```
 
 ### Docker (local dev)
 ```bash

@@ -24,7 +24,7 @@ from backend.api.routes import drivers, constructors, races, team, points, chips
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-# Path to the built React app — present in production after build.sh runs
+# Path to the built React app — present in production after `npm run build`
 _HERE = Path(__file__).parent.parent  # repo root
 STATIC_DIR = _HERE / "frontend" / "dist"
 
