@@ -59,12 +59,12 @@ DRIVER_PRICES: dict[str, float] = {
     "oliver_bearman":      7_400_000,
     "esteban_ocon":        7_300_000,
     "nico_hulkenberg":     6_800_000,
-    "gabriel_bortoleto":   6_500_000,
-    "liam_lawson":         6_400_000,
+    "gabriel_bortoleto":   6_400_000,
+    "liam_lawson":         6_500_000,
     "arvid_lindblad":      6_200_000,
     "franco_colapinto":    6_200_000,
     "sergio_perez":        6_000_000,
-    "valtteri_bottas":     5_800_000,
+    "valtteri_bottas":     5_900_000,
     # 2025-only drivers — seeded for historical results, not on 2026 grid
     "yuki_tsunoda":        0,
     "jack_doohan":         0,
@@ -188,6 +188,11 @@ REAL_DATA_SOURCES = ("jolpica", "real")
 # ─── 2025 drivers on the grid (full season, 20 drivers) ───────────────────────
 # These are NOT in the 2026 roster but raced the full 2025 season
 DRIVERS_2025_ONLY = {"DOO", "TSU"}  # Doohan and Tsunoda not on 2026 grid
+
+# Drivers the official F1 Fantasy game no longer lets you select (IsActive=0 in
+# fantasy.formula1.com/feeds/drivers/<round>_en.json). Held at price 0, which
+# leaves them out of every picker; the opening price stays in DRIVER_PRICES.
+UNAVAILABLE_2026 = {"OCO"}  # from round 19
 
 # 2025 driver codes (full grid)
 DRIVERS_2025 = [
@@ -522,6 +527,12 @@ async def seed_drivers(db: Session, constructor_id_map: dict[str, int]) -> dict[
             retired.price = 0.0
             code_map[retired_code] = retired.id  # still needed for 2025 results lookup
             logger.info("  Marked %s as 2025-only (price=0)", retired_code)
+
+    for code in UNAVAILABLE_2026:
+        unavailable = db.query(Driver).filter_by(code=code).first()
+        if unavailable:
+            unavailable.price = 0.0
+            logger.info("  Marked %s as unavailable (price=0)", code)
 
     db.commit()
     return code_map

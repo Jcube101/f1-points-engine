@@ -189,3 +189,17 @@ for value after one race, and the Haas card listed four drivers.
 Also seen, unchanged: the feed marks Ocon unselectable from round 19 (the app still
 offers Ocon), and its round-1 prices differ from `seed.py` for Lawson (6.5 vs 6.4),
 Bortoleto (6.4 vs 6.5) and Bottas (5.9 vs 5.8).
+
+## 2026-12-11: owner decisions applied
+
+- Hirakawa and Camara stay at price 0.
+- Ocon is unavailable: price 0 (`UNAVAILABLE_2026` in `seed.py`). The app has no
+  per-round availability, so this is season-wide; it matches "from round 19" only because
+  the season is over. Results and points from R1-18 stay stored. Effects: constructor xP
+  counts only price > 0 drivers, so Haas now counts Bearman alone (6.90 to 6.10, value
+  rank 4th to 5th of 11), and the Haas teammate comparison shows "Not enough data".
+- Opening prices corrected to the official feed: Lawson 6.5, Bortoleto 6.4, Bottas 5.9.
+- No stored value is computed from a price. `compute_xp_scores` only writes `xp_score`
+  for price > 0 drivers, so Ocon's last one is frozen. Teams saved in a browser keep the
+  old prices until the driver is picked again.
+- Timer offset: not wanted.

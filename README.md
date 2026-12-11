@@ -183,7 +183,7 @@ Tables created automatically by SQLAlchemy `create_all()` on startup:
 | Table | Description |
 |---|---|
 | `constructors` | 11 teams (2026 grid, including Cadillac and Audi) |
-| `drivers` | 24 seeded (22 active + TSU + DOO retained for 2025 history, `price=0`); the sync adds stand-ins at `price=0` |
+| `drivers` | 24 seeded (22 active + TSU + DOO retained for 2025 history, `price=0`); the sync adds stand-ins at `price=0`; drivers the official game blocks (OCO) are held at `price=0` |
 | `races` | 47 races (24 rounds 2025 + 23 rounds 2026) |
 | `race_results` | Qualifying pos, race pos, sprint pos, DNF/DSQ/fastest lap per driver per race; `data_source` flags each row (`jolpica` / `real` / `generated`); unique on (`race_id`, `driver_id`) |
 | `fantasy_points` | Computed fantasy point totals per driver per race |

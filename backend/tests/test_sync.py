@@ -609,3 +609,16 @@ class TestSystemdUnits:
     def test_timers_do_not_start_their_service_when_they_start(self):
         for name in ("f1-sync", "check-sync-drift"):
             assert "Requires=" not in (self.UNITS / f"{name}.timer").read_text()
+
+
+def test_seeded_prices_and_availability():
+    """Re-seeding must keep the official opening prices and Ocon unavailable."""
+    engine = create_engine("sqlite:///:memory:", poolclass=StaticPool)
+    Base.metadata.create_all(bind=engine)
+    with sessionmaker(bind=engine, autoflush=False)() as session:
+        teams = asyncio.run(seed.seed_constructors(session))
+        asyncio.run(seed.seed_drivers(session, teams))
+        price = {d.code: d.price for d in session.query(Driver)}
+    assert (price["LAW"], price["BOR"], price["BOT"]) == (6_500_000, 6_400_000, 5_900_000)
+    assert price["OCO"] == 0
+    assert price["BEA"] > 0

@@ -147,7 +147,7 @@ frontend/tailwind.config.ts      ← xs breakpoint (390px), scrollbar-none utili
 - Races are identified by date + name, never by round number (rounds shift when the calendar changes). `backend/scripts/calendar_reconcile.py` keeps the `races` table in step with Jolpica on every sync
 - Order results chronologically by `Race.date` (use `backend/data/queries.driver_points`), never by `race_id` — a race added mid-season gets the highest id
 - `race_results` is unique on `(race_id, driver_id)` (`uq_race_results_race_driver`). `create_all()` adds it to new databases only; an older one needs `CREATE UNIQUE INDEX uq_race_results_race_driver ON race_results (race_id, driver_id);`
-- Stand-in drivers found in Jolpica results are added at `price=0` by the sync (e.g. HIR, CAM)
+- Drivers the official game blocks from selection are listed in `UNAVAILABLE_2026` in seed.py and held at price 0 (OCO, from round 19)\n- Stand-in drivers found in Jolpica results are added at `price=0` by the sync (e.g. HIR, CAM)
 - Mid-season swap: `get_2025_constructor(code, round_num)` in seed.py handles LAW/TSU — LAW at Red Bull rounds 1–2, TSU at Red Bull rounds 3–24
 - Driver prices should match official 2026 F1 Fantasy opening prices (see `DRIVER_PRICES` in seed.py)
 - Season is controlled by `CURRENT_SEASON` in `backend/core/config.py` (currently 2026)
@@ -280,7 +280,7 @@ curl "http://localhost:8000/api/transfers/plan?drivers=VER,NOR" | python3 -c "im
 ```bash
 cd backend && pytest
 ```
-Expect **223 passing**, 0 failures (`pytest` / `pytest-asyncio` are in `requirements.txt`).
+Expect **224 passing**, 0 failures (`pytest` / `pytest-asyncio` are in `requirements.txt`).
 
 **Sync new race results (post-race)**
 ```bash
