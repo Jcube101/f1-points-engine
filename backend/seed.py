@@ -3,7 +3,7 @@ Seed Script — F1 Points Engine
 ================================
 Run once to populate the database with:
 1. 2025 race calendar + generated historical race results (24 rounds)
-2. 2026 race calendar (22 rounds) + real results for completed rounds (fetched from Jolpica)
+2. 2026 race calendar (23 rounds) + real results for completed rounds (fetched from Jolpica)
 3. Driver + constructor list with real 2026 fantasy prices (11 constructors, 22 drivers)
 4. Fantasy points computed for each driver/race using the scoring engine
 5. xP scores + circuit profiles from all seeded history
@@ -25,9 +25,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sqlalchemy.orm import Session
 from backend.db.database import engine, init_db, SessionLocal
+from backend.data.queries import driver_points
 from backend.data.models import Driver, Constructor, Race, RaceResult, FantasyPoints, DriverCircuitProfile
 from backend.data.ergast_client import (
-    get_race_results, get_qualifying_results, get_sprint_results,
+    get_race, get_qualifying_results, get_sprint_results,
 )
 from backend.core.scoring import (
     qualifying_position_points, qualifying_bonus_points,
@@ -165,6 +166,7 @@ CIRCUIT_TYPES_2026: dict[str, str] = {
     "Italian Grand Prix":       "power",
     "Spanish Grand Prix":       "street",   # Madrid / Madring (new 2026 venue)
     "Azerbaijan Grand Prix":    "street",
+    "Bahrain Grand Prix in Malaysia": "balanced",  # Sepang
     "Singapore Grand Prix":     "street",
     "United States Grand Prix": "balanced",
     "Mexico City Grand Prix":   "power",
@@ -303,8 +305,8 @@ FALLBACK_CALENDAR = [
     {"round": "24", "raceName": "Abu Dhabi Grand Prix",      "Circuit": {"circuitName": "Yas Marina"},    "date": "2025-12-07", "season": "2025"},
 ]
 
-# 2026 calendar — 22 rounds, mirrors the authoritative schedule (Jolpica/Ergast).
-# Notable 2026 changes vs 2025: no Bahrain/Saudi, Barcelona Grand Prix (R7) and the
+# 2026 calendar — 23 rounds, mirrors the authoritative schedule (Jolpica/Ergast).
+# Notable 2026 changes vs 2025: no Saudi, Bahrain held at Sepang (R16), Barcelona Grand Prix (R7) and the
 # new Madrid "Spanish Grand Prix" (R14) are distinct races, "Brazilian Grand Prix"
 # replaces the "São Paulo Grand Prix" name.
 FALLBACK_CALENDAR_2026 = [
@@ -323,13 +325,14 @@ FALLBACK_CALENDAR_2026 = [
     {"round": "13", "raceName": "Italian Grand Prix",        "Circuit": {"circuitName": "Monza"},                  "date": "2026-09-06", "season": "2026"},
     {"round": "14", "raceName": "Spanish Grand Prix",        "Circuit": {"circuitName": "Madring"},                "date": "2026-09-13", "season": "2026"},
     {"round": "15", "raceName": "Azerbaijan Grand Prix",     "Circuit": {"circuitName": "Baku"},                   "date": "2026-09-26", "season": "2026"},
-    {"round": "16", "raceName": "Singapore Grand Prix",      "Circuit": {"circuitName": "Marina Bay"},             "date": "2026-10-11", "season": "2026"},  # sprint
-    {"round": "17", "raceName": "United States Grand Prix",  "Circuit": {"circuitName": "Austin"},                 "date": "2026-10-25", "season": "2026"},
-    {"round": "18", "raceName": "Mexico City Grand Prix",    "Circuit": {"circuitName": "Mexico City"},            "date": "2026-11-01", "season": "2026"},
-    {"round": "19", "raceName": "Brazilian Grand Prix",      "Circuit": {"circuitName": "Interlagos"},             "date": "2026-11-08", "season": "2026"},
-    {"round": "20", "raceName": "Las Vegas Grand Prix",      "Circuit": {"circuitName": "Las Vegas"},              "date": "2026-11-22", "season": "2026"},
-    {"round": "21", "raceName": "Qatar Grand Prix",          "Circuit": {"circuitName": "Losail"},                 "date": "2026-11-29", "season": "2026"},
-    {"round": "22", "raceName": "Abu Dhabi Grand Prix",      "Circuit": {"circuitName": "Yas Marina"},             "date": "2026-12-06", "season": "2026"},
+    {"round": "16", "raceName": "Bahrain Grand Prix in Malaysia", "Circuit": {"circuitName": "Sepang"},        "date": "2026-10-04", "season": "2026"},
+    {"round": "17", "raceName": "Singapore Grand Prix",      "Circuit": {"circuitName": "Marina Bay"},             "date": "2026-10-11", "season": "2026"},  # sprint
+    {"round": "18", "raceName": "United States Grand Prix",  "Circuit": {"circuitName": "Austin"},                 "date": "2026-10-25", "season": "2026"},
+    {"round": "19", "raceName": "Mexico City Grand Prix",    "Circuit": {"circuitName": "Mexico City"},            "date": "2026-11-01", "season": "2026"},
+    {"round": "20", "raceName": "Brazilian Grand Prix",      "Circuit": {"circuitName": "Interlagos"},             "date": "2026-11-08", "season": "2026"},
+    {"round": "21", "raceName": "Las Vegas Grand Prix",      "Circuit": {"circuitName": "Las Vegas"},              "date": "2026-11-22", "season": "2026"},
+    {"round": "22", "raceName": "Qatar Grand Prix",          "Circuit": {"circuitName": "Losail"},                 "date": "2026-11-29", "season": "2026"},
+    {"round": "23", "raceName": "Abu Dhabi Grand Prix",      "Circuit": {"circuitName": "Yas Marina"},             "date": "2026-12-06", "season": "2026"},
 ]
 
 
@@ -526,26 +529,30 @@ async def seed_drivers(db: Session, constructor_id_map: dict[str, int]) -> dict[
 async def seed_races(db: Session, calendar: list[dict], season_year: int) -> dict[int, int]:
     """Seed race calendar for a given season. Returns round_number → DB id mapping.
 
-    Also removes any DB rows for races not present in the authoritative calendar
-    (handles cancellations: e.g. Bahrain + Saudi Arabian removed from 2026).
+    Rows are matched by race name (then date), never by round number, so a
+    changed calendar cannot move one race's results onto another. Rows for races
+    not in the calendar are removed (cancellations) unless they hold results.
     """
     sprint_set = SPRINT_RACES_2026 if season_year == 2026 else SPRINT_RACES
     circuit_type_map = CIRCUIT_TYPES_2026 if season_year == 2026 else CIRCUIT_TYPES
-    canonical_rounds = {int(r.get("round", 0)) for r in calendar}
     canonical_names = {r.get("raceName", "") for r in calendar}
+    canonical_dates = {r.get("date", "") for r in calendar}
 
     # Delete any races in this season that are no longer in the authoritative calendar
     stale = (
         db.query(Race)
         .filter(Race.season == season_year)
-        .filter(Race.round_number.notin_(canonical_rounds))
+        .filter(Race.name.notin_(canonical_names), Race.date.notin_(canonical_dates))
         .all()
     )
     for s in stale:
+        if db.query(RaceResult.id).filter(RaceResult.race_id == s.id).first():
+            logger.warning("  R%d [%d] %s is not in the calendar but has results — kept",
+                           s.round_number, season_year, s.name)
+            continue
         logger.info("  Removing cancelled/stale race R%d [%d]: %s", s.round_number, season_year, s.name)
         db.delete(s)
-    if stale:
-        db.flush()
+    db.flush()
 
     round_map: dict[int, int] = {}
     for race in calendar:
@@ -558,10 +565,9 @@ async def seed_races(db: Session, calendar: list[dict], season_year: int) -> dic
         circuit_type = circuit_type_map.get(name, "balanced")
         session_type = "sprint_race" if name in sprint_set else "race"
 
-        # Match by round_number OR by race name (handles renumbering after cancellations)
-        existing = db.query(Race).filter_by(round_number=round_num, season=season_year).first()
+        existing = db.query(Race).filter_by(name=name, season=season_year).first()
         if not existing:
-            existing = db.query(Race).filter_by(name=name, season=season_year).first()
+            existing = db.query(Race).filter_by(date=date, season=season_year).first()
 
         if not existing:
             r = Race(
@@ -739,18 +745,44 @@ def _generate_2026_round(round_num: int) -> list[dict]:
     return rows
 
 
-async def _fetch_2026_round(round_num: int) -> list[dict]:
+async def _fetch_2026_round(
+    round_num: int,
+    *,
+    is_sprint: bool | None = None,
+    expected_date: str | None = None,
+    strict: bool = False,
+) -> list[dict]:
     """Fetch and normalise one 2026 round from Jolpica.
 
-    Returns a list of per-driver dicts (same shape as _generate_2026_round).
-    Falls back to deterministic generation if the API returns nothing.
+    Args:
+        round_num: Jolpica round number.
+        is_sprint: Whether the weekend has a sprint. Defaults to the fallback calendar.
+        expected_date: Date of the race the caller means. A mismatch with the
+            race Jolpica returns for this round raises ValueError.
+        strict: Used by the sync. Never invent data: if Jolpica is missing
+            race, qualifying or (on a sprint weekend) sprint results, return []
+            or raise instead of generating a placeholder or storing partial data.
+
+    Returns:
+        List of per-driver dicts (same shape as _generate_2026_round). Unless
+        strict, falls back to deterministic generation if the API returns nothing.
     """
-    results = await get_race_results(2026, round_num)
+    race = await get_race(2026, round_num)
+    results = race.get("Results", [])
     if not results:
+        if strict:
+            return []
         logger.warning("  R%d 2026: no race results from API — using generated fallback", round_num)
         return _generate_2026_round(round_num)
+    if expected_date and race.get("date") != expected_date:
+        raise ValueError(
+            f"Jolpica R{round_num} is '{race.get('raceName')}' on {race.get('date')}, "
+            f"expected the race on {expected_date}"
+        )
 
     quali = await get_qualifying_results(2026, round_num)
+    if strict and not quali:
+        raise ValueError("no qualifying results from Jolpica")
     quali_map: dict[str, dict] = {}
     for q in quali:
         code = q.get("Driver", {}).get("code", "")
@@ -761,10 +793,14 @@ async def _fetch_2026_round(round_num: int) -> list[dict]:
                 "q3": bool(q.get("Q3")),
             }
 
-    is_sprint = _ROUND_NAME_2026.get(round_num) in SPRINT_RACES_2026
+    if is_sprint is None:
+        is_sprint = _ROUND_NAME_2026.get(round_num) in SPRINT_RACES_2026
     sprint_map: dict[str, dict] = {}
     if is_sprint:
-        for s in await get_sprint_results(2026, round_num):
+        sprint = await get_sprint_results(2026, round_num)
+        if strict and not sprint:
+            raise ValueError("no sprint results from Jolpica on a sprint weekend")
+        for s in sprint:
             code = s.get("Driver", {}).get("code", "")
             if code:
                 s_pos, s_dnf, _ = _classify_finish(s.get("positionText", ""))
@@ -784,6 +820,8 @@ async def _fetch_2026_round(round_num: int) -> list[dict]:
         sp = sprint_map.get(code)
         rows.append({
             "code": code,
+            "driver_name": f"{r['Driver'].get('givenName', '')} {r['Driver'].get('familyName', '')}".strip(),
+            "nationality": r["Driver"].get("nationality", ""),
             "constructor_cid": r.get("Constructor", {}).get("constructorId"),
             "quali_pos": quali_pos,
             "q2_reached": q["q2"] if q else (quali_pos is not None and quali_pos <= 15),
@@ -823,12 +861,37 @@ def _result_changed(existing: RaceResult, res: dict) -> bool:
     return any(getattr(existing, f) != fresh[f] for f in _RESULT_FIELDS)
 
 
+def _create_stand_in(db: Session, res: dict) -> int | None:
+    """
+    Add a driver Jolpica has results for but the drivers table does not.
+
+    Stored at price 0 (like the 2025-only drivers) so their results count in the
+    data without them appearing in the optimizer or driver cards.
+    Returns the new driver id, or None if the team cannot be resolved.
+    """
+    cid = res.get("constructor_cid") or ""
+    team = db.query(Constructor).filter_by(code=cid.upper()[:10]).first()
+    if not team:
+        logger.warning("  Unknown driver %s with unknown team '%s' — results NOT stored",
+                       res["code"], cid)
+        return None
+    driver = Driver(
+        name=res.get("driver_name") or res["code"], code=res["code"], team_id=team.id,
+        price=0.0, nationality=res.get("nationality", ""),
+    )
+    db.add(driver)
+    db.flush()
+    logger.warning("  Added unknown driver %s [%s] (%s) at price 0", driver.name, driver.code, team.name)
+    return driver.id
+
+
 def store_2026_round(
     db: Session,
     race_id: int,
     rows: list[dict],
     driver_code_map: dict[str, int],
     constructor_id_map: dict[str, int] | None = None,
+    create_missing_drivers: bool = False,
 ) -> int:
     """Store one round's normalised result rows as RaceResult + FantasyPoints.
 
@@ -839,15 +902,25 @@ def store_2026_round(
     result is replaced too, but only if the fresh fetch's values actually
     differ — this catches a post-race FIA amendment (steward penalty, a DSQ
     overturned on appeal, a reinstated position) landing after the round was
-    first synced. Otherwise (real + unchanged) it's a no-op skip.
+    first synced. Otherwise (real + unchanged) it's a no-op skip. A real result
+    is never replaced by a generated placeholder.
+    When `rows` are real, any 'generated' row for a driver who is not in them
+    (they did not take part) is deleted along with its FantasyPoints.
+    A driver code missing from `driver_code_map` is added at price 0 if
+    `create_missing_drivers`, otherwise skipped with a warning.
     Does NOT commit; the caller commits. Returns the number of FantasyPoints
-    rows inserted or amended.
+    rows inserted, amended or removed.
     """
     constructor_id_map = constructor_id_map or {}
     inserted = 0
     for res in rows:
         driver_id = driver_code_map.get(res["code"])
+        if not driver_id and create_missing_drivers:
+            driver_id = _create_stand_in(db, res)
+            if driver_id:
+                driver_code_map[res["code"]] = driver_id
         if not driver_id:
+            logger.warning("  Unknown driver %s — results NOT stored", res["code"])
             continue
         # 2026 results use the driver's current team. Prefer the API-supplied
         # constructor; fall back to the driver's seeded team.
@@ -860,7 +933,10 @@ def store_2026_round(
 
         existing = db.query(RaceResult).filter_by(race_id=race_id, driver_id=driver_id).first()
         if existing:
-            if existing.data_source in REAL_DATA_SOURCES and not _result_changed(existing, res):
+            if existing.data_source in REAL_DATA_SOURCES and (
+                res["data_source"] not in REAL_DATA_SOURCES  # never replace real with a placeholder
+                or not _result_changed(existing, res)
+            ):
                 continue
             db.query(FantasyPoints).filter_by(race_id=race_id, driver_id=driver_id).delete()
             db.delete(existing)
@@ -912,6 +988,20 @@ def store_2026_round(
             ))
             inserted += 1
 
+    if rows and all(r["data_source"] in REAL_DATA_SOURCES for r in rows):
+        entered = {driver_code_map.get(r["code"]) for r in rows}
+        placeholders = (
+            db.query(RaceResult)
+            .filter(RaceResult.race_id == race_id, RaceResult.data_source == "generated")
+            .all()
+        )
+        for row in placeholders:
+            if row.driver_id not in entered:
+                db.query(FantasyPoints).filter_by(race_id=race_id, driver_id=row.driver_id).delete()
+                db.delete(row)
+                inserted += 1
+        db.flush()
+
     return inserted
 
 
@@ -948,12 +1038,7 @@ def compute_xp_scores(db: Session):
     """Compute and store xP scores for all drivers based on their recent fantasy points."""
     drivers = db.query(Driver).filter(Driver.price > 0).all()
     for driver in drivers:
-        fp_rows = (
-            db.query(FantasyPoints)
-            .filter_by(driver_id=driver.id)
-            .order_by(FantasyPoints.race_id.asc())
-            .all()
-        )
+        fp_rows = driver_points(db, driver.id).all()
         recent_pts = [row.total_pts for row in fp_rows[-3:]]
         xp = calculate_xp(recent_pts, driver.code, "balanced")
         if fp_rows:
@@ -1031,7 +1116,7 @@ async def main():
         race_round_map_2025 = await seed_races(db, FALLBACK_CALENDAR, 2025)
         logger.info("  %d races seeded for 2025", len(race_round_map_2025))
 
-        logger.info("\nSeeding 2026 race calendar (22 rounds)...")
+        logger.info("\nSeeding 2026 race calendar (23 rounds)...")
         race_round_map_2026 = await seed_races(db, FALLBACK_CALENDAR_2026, 2026)
         logger.info("  %d races seeded for 2026", len(race_round_map_2026))
 

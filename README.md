@@ -29,7 +29,7 @@ F1 Points Engine is an open-source fantasy F1 tool that helps you win your fanta
 
 | Feature | What it does |
 |---|---|
-| **Race Calendar Fix** | 2026 calendar is 22 rounds (Bahrain + Saudi removed). Madrid GP (Round 14, "Spanish GP" at Madring, street) is a separate race from Barcelona (Round 7). Sprints: China, Miami, Canada, Britain, Netherlands, Singapore. `seed_races()` updates existing rows, not just inserts |
+| **Race Calendar Fix** | 2026 calendar is 23 rounds (Saudi removed; Bahrain held at Sepang as Round 16). Madrid GP (Round 14, "Spanish GP" at Madring, street) is a separate race from Barcelona (Round 7). Sprints: China, Miami, Canada, Britain, Netherlands, Singapore. `seed_races()` updates existing rows, not just inserts |
 | **Title Race — Live Standings** | Championship Standings section with WDC points bar chart (top 10, team-coloured). WDC points fetched from Jolpica |
 | **Title Race — Monte Carlo Simulator** | `POST /api/simulator/title-odds` runs 10,000 simulations of the remaining season using each driver's last 5 race results weighted by recency (50/30/20%), with the **real 2026 WDC points** as the championship baseline (after 7 rounds Antonelli is ~76.7% title favourite). Results cached 1 hour. Frontend shows horizontal win-probability bars + plain-English scenario summary |
 | **Pace Sliders** | Interactive 0.5×–1.5× pace multipliers for top 5 drivers. Debounced (350ms) re-simulation for instant "what-if" exploration |
@@ -183,8 +183,8 @@ Tables created automatically by SQLAlchemy `create_all()` on startup:
 | Table | Description |
 |---|---|
 | `constructors` | 11 teams (2026 grid, including Cadillac and Audi) |
-| `drivers` | 24 drivers (22 active + TSU + DOO retained for 2025 history, `price=0`) |
-| `races` | 46 races (24 rounds 2025 + 22 rounds 2026) |
+| `drivers` | 24 seeded (22 active + TSU + DOO retained for 2025 history, `price=0`); the sync adds stand-ins at `price=0` |
+| `races` | 47 races (24 rounds 2025 + 23 rounds 2026) |
 | `race_results` | Qualifying pos, race pos, sprint pos, DNF/DSQ/fastest lap per driver per race; `data_source` flags each row (`jolpica` / `real` / `generated`) |
 | `fantasy_points` | Computed fantasy point totals per driver per race |
 | `driver_circuit_profiles` | Per-driver average pts by circuit type (street / power / balanced) — 72 rows |
@@ -194,7 +194,7 @@ Seed counts after `python backend/seed.py`:
 ```
 constructors:           11
 drivers:                24   (22 active + 2 retired/2025-only)
-races:                  46   (24 in 2025 + 22 in 2026)
+races:                  47   (24 in 2025 + 23 in 2026)
 race_results:          634   (480 generated 2025 + 154 real jolpica 2026 R1–7)
 fantasy_points:        634
 driver_circuit_profiles: 72
@@ -371,20 +371,26 @@ profiles, and records a `SyncLog` row.
 
 ### How it works
 - `backend/scripts/sync_results.py` — standalone (does **not** import FastAPI).
+  First reconciles the stored calendar with Jolpica's schedule, matching races by
+  **date + name, never round number**: it creates races added mid-season,
+  renumbers shifted rounds and removes cancelled races that have no results. If a
+  race's name and date disagree, or a race with results has vanished, it writes
+  nothing and fails.
   Detects completed rounds from Jolpica's standings and fetches + scores any new
   ones. It also **rechecks the last `RECHECK_WINDOW` (3) already-synced rounds**
   every run — a fresh fetch that actually differs from what's stored (a post-race
   FIA penalty, a DSQ overturned on appeal, a reinstated position) replaces the old
   result instead of being skipped; an unchanged recheck is a no-op. Rebuilds xP and
-  `DriverCircuitProfile` if anything changed. Exits `0` on success, `1` on failure.
+  `DriverCircuitProfile` if anything changed. It never stores generated
+  placeholder results, and `--recheck-all` re-verifies every round. Exits `0` on success, `1` on failure.
 - `systemd/f1-sync.timer` — fires **Tuesday 00:30 UTC (06:00 IST)**, one day later
   than the Sunday race day to buffer Americas-timezone races (esp. Las Vegas) that
   can finish after Monday 00:30 UTC. `Persistent=true` means a sync missed while
   the Pi was off runs as soon as it boots.
 - `backend/scripts/check_sync_drift.py` — a lighter, more frequent safety net.
-  Detects any completed round *not yet* backed by real data (this can happen if
-  `sync_results.py`'s per-round fetch hit a transient Jolpica hiccup for a round
-  that already happened and fell back to synthetic placeholder data). Reports only
+  Checks that every round names the same race (name + date) as Jolpica's calendar,
+  and that no completed round is missing real data (e.g. after a transient Jolpica
+  failure during the sync). Reports only
   by default; `--fix` remediates immediately by invoking the same sync logic.
   `systemd/check-sync-drift.timer` runs it daily (`--fix`) so that window is hours,
   not up to a week.
@@ -409,6 +415,9 @@ systemctl list-timers f1-sync.timer check-sync-drift.timer
 
 # Preview what would change without writing to the DB
 .venv/bin/python backend/scripts/sync_results.py --dry-run
+
+# Re-verify every synced round (picks up amendments older than the last 3)
+.venv/bin/python backend/scripts/sync_results.py --recheck-all
 
 # Run the systemd job immediately (instead of waiting for Tuesday)
 sudo systemctl start f1-sync.service

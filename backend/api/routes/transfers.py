@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
+from backend.data.queries import driver_points
 from backend.data.models import Driver, FantasyPoints, Race, DriverCircuitProfile
 from backend.core.expected_points import calculate_xp
 from backend.core.config import CURRENT_SEASON
@@ -26,9 +27,7 @@ _BUDGET_FLEX = 500_000                 # allow $0.5M overspend for a marginal up
 def _driver_xp(drv: Driver, circuit_type: str, db: Session) -> float:
     """Compute current xP for a driver at a given circuit type."""
     fp = (
-        db.query(FantasyPoints)
-        .filter_by(driver_id=drv.id)
-        .order_by(FantasyPoints.race_id.desc())
+        driver_points(db, drv.id, newest_first=True)
         .limit(3)
         .all()
     )

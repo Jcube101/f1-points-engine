@@ -1,9 +1,12 @@
 """
 Sync drift check — F1 Points Engine
 ====================================
-Read-only health check: is any already-run round of the current season NOT
-yet backed by real (Jolpica) results? Reuses the exact same "completed vs
-synced" logic as sync_results.py so the two can never disagree.
+Read-only health check of the current season:
+1. Does every round in the DB name the same race (name + date) as Jolpica's
+   calendar, with none missing or extra?
+2. Is any already-run round NOT yet backed by real (Jolpica) results?
+Reuses the same calendar matching and "synced" logic as sync_results.py so the
+two can never disagree.
 
 Exists to catch a specific window: sync_results.py's per-round fetch falls
 back to synthetic data (seed._generate_2026_round) whenever Jolpica returns
@@ -30,11 +33,20 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from backend.db.database import SessionLocal, init_db
 from backend.core.config import CURRENT_SEASON
+from backend.data.ergast_client import get_race_calendar
 from backend.data.models import SyncLog
+from backend.scripts.calendar_reconcile import plan_calendar
 from backend.scripts.sync_results import _completed_rounds, _synced_rounds, run_sync
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s: %(message)s")
 logger = logging.getLogger("check_sync_drift")
+
+
+async def _calendar_drift(db) -> list[str]:
+    """Every way the stored calendar differs from Jolpica's, round by round."""
+    calendar = await get_race_calendar(CURRENT_SEASON)
+    plan = plan_calendar(db, CURRENT_SEASON, calendar)
+    return plan.conflicts + plan.changes()
 
 
 async def _drifted_rounds(db) -> list[int]:
@@ -43,6 +55,10 @@ async def _drifted_rounds(db) -> list[int]:
     completed = await _completed_rounds(season)
     synced = _synced_rounds(db, season)
     return [r for r in completed if r not in synced]
+
+
+async def _check(db) -> tuple[list[str], list[int]]:
+    return await _calendar_drift(db), await _drifted_rounds(db)
 
 
 def main() -> int:
@@ -54,15 +70,21 @@ def main() -> int:
     init_db()
     db = SessionLocal()
     try:
-        drifted = asyncio.run(_drifted_rounds(db))
-        if not drifted:
-            logger.info("No drift — every completed round is backed by real data.")
+        calendar, drifted = asyncio.run(_check(db))
+        if not calendar and not drifted:
+            logger.info("No drift — calendar matches Jolpica and every completed round has real data.")
             return 0
 
-        logger.warning("Drift detected: round(s) %s completed but not yet synced with real data.", drifted)
+        for issue in calendar:
+            logger.warning("Calendar drift: %s", issue)
+        if drifted:
+            logger.warning("Drift detected: round(s) %s completed but not yet synced with real data.", drifted)
         if not args.fix:
-            print(f"\nDRIFT: round(s) {drifted} completed but still on placeholder/missing data. "
-                  f"Re-run with --fix to remediate now.")
+            for issue in calendar:
+                print(f"DRIFT (calendar): {issue}")
+            if drifted:
+                print(f"DRIFT: round(s) {drifted} completed but still on placeholder/missing data.")
+            print("Re-run with --fix to remediate now.")
             return 1
 
         logger.info("Attempting immediate remediation via run_sync()...")
@@ -70,14 +92,18 @@ def main() -> int:
         db.add(SyncLog(rounds_synced=len(summary["synced_rounds"]), success=summary["success"]))
         db.commit()
 
-        still_drifted = [r for r in drifted if r not in summary["synced_rounds"]]
-        if still_drifted:
-            logger.error("Remediation incomplete — still drifted: %s. Errors: %s",
-                         still_drifted, summary["errors"])
-            print(f"\nDRIFT: could not fully remediate round(s) {still_drifted}.")
+        calendar, drifted = asyncio.run(_check(db))
+        if calendar or drifted or not summary["success"]:
+            logger.error("Remediation incomplete — calendar: %s, rounds: %s, errors: %s",
+                         calendar, drifted, summary["errors"])
+            print("\nDRIFT: could not fully remediate:")
+            for issue in calendar + summary["errors"]:
+                print(f"  - {issue}")
+            if drifted:
+                print(f"  - round(s) {drifted} still unsynced")
             return 1
 
-        print(f"\nDRIFT RESOLVED: round(s) {drifted} synced with real data.")
+        print("\nDRIFT RESOLVED.")
         return 0
     finally:
         db.close()
