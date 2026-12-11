@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
+from backend.data.queries import driver_points
 from backend.data.models import Driver, Constructor, Race, RaceResult, FantasyPoints
 from backend.core.scoring import (
     qualifying_position_points, qualifying_bonus_points,
@@ -106,9 +107,7 @@ async def get_leaderboard(db: Session = Depends(get_db)):
     driver_data = []
     for d in drivers:
         fp_rows = (
-            db.query(FantasyPoints)
-            .filter_by(driver_id=d.id)
-            .order_by(FantasyPoints.race_id.desc())
+            driver_points(db, d.id, newest_first=True)
             .limit(3)
             .all()
         )

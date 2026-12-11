@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
+from backend.data.queries import driver_points
 from backend.data.models import Driver, FantasyPoints, Race, RaceResult, DriverCircuitProfile
 from backend.core.expected_points import calculate_xp, xp_per_million
 from backend.core.config import CURRENT_SEASON
@@ -85,14 +86,12 @@ def _compute_teammate_stats(d1: Driver, d2: Driver, db: Session) -> dict:
     d2_quali_wins = len(shared) - d1_quali_wins
 
     def _xp_current(drv: Driver) -> float:
-        fp = (db.query(FantasyPoints).filter_by(driver_id=drv.id)
-              .order_by(FantasyPoints.race_id.desc()).limit(3).all())
+        fp = (driver_points(db, drv.id, newest_first=True).limit(3).all())
         pts = [r.total_pts for r in reversed(fp)]
         return round(calculate_xp(pts, drv.code, "balanced"), 1)
 
     def _pts_per_million(drv: Driver) -> float:
-        fp = (db.query(FantasyPoints).filter_by(driver_id=drv.id)
-              .order_by(FantasyPoints.race_id.desc()).limit(5).all())
+        fp = (driver_points(db, drv.id, newest_first=True).limit(5).all())
         avg = sum(r.total_pts for r in fp) / max(len(fp), 1)
         return round(avg / (drv.price / 1_000_000), 2) if drv.price > 0 else 0.0
 
@@ -131,9 +130,7 @@ async def get_drivers(db: Session = Depends(get_db)):
     raw = []
     for d in drivers:
         fp_rows = (
-            db.query(FantasyPoints)
-            .filter_by(driver_id=d.id)
-            .order_by(FantasyPoints.race_id.desc())
+            driver_points(db, d.id, newest_first=True)
             .limit(5)
             .all()
         )
@@ -238,9 +235,7 @@ async def get_driver_form(driver_id: int, db: Session = Depends(get_db)):
         return {"success": False, "error": "Driver not found", "data": None}
 
     all_fp = (
-        db.query(FantasyPoints)
-        .filter_by(driver_id=driver_id)
-        .order_by(FantasyPoints.race_id.asc())
+        driver_points(db, driver_id)
         .all()
     )
     if not all_fp:
@@ -315,9 +310,7 @@ async def get_driver(driver_id: int, db: Session = Depends(get_db)):
         return {"success": False, "error": "Driver not found", "data": None}
 
     fp_rows = (
-        db.query(FantasyPoints)
-        .filter_by(driver_id=driver_id)
-        .order_by(FantasyPoints.race_id.desc())
+        driver_points(db, driver_id, newest_first=True)
         .limit(3)
         .all()
     )

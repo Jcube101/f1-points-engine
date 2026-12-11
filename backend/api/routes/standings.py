@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
 from backend.data.ergast_client import get_driver_standings, get_constructor_standings
+from backend.data.queries import driver_points
 from backend.data.models import Driver, FantasyPoints, Race
 from backend.core.expected_points import calculate_xp, xp_per_million
 from backend.core.config import CURRENT_SEASON
@@ -130,23 +131,15 @@ async def get_value_leaderboard(
 
     Response: { success, data: [driver value objects] }
     """
-    season_race_ids = [
-        r.id for r in db.query(Race).filter_by(season=season).all()
-    ]
-
     drivers = db.query(Driver).filter(Driver.price > 0).all()
     result = []
     for d in drivers:
         fp_rows = (
-            db.query(FantasyPoints)
-            .filter(
-                FantasyPoints.driver_id == d.id,
-                FantasyPoints.race_id.in_(season_race_ids) if season_race_ids else False,
-            )
-            .order_by(FantasyPoints.race_id.desc())
+            driver_points(db, d.id, newest_first=True)
+            .filter(Race.season == season)
             .limit(3)
             .all()
-        ) if season_race_ids else []
+        )
         recent_pts = [row.total_pts for row in reversed(fp_rows)]
         total_pts = sum(row.total_pts for row in fp_rows)
         xp = calculate_xp(recent_pts, d.code, "balanced")

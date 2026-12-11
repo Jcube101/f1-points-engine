@@ -8,6 +8,7 @@ Note: Ergast was officially retired in 2024. We use the community mirror at
 jolpica-f1.vercel.app which provides the same JSON API format.
 """
 
+import asyncio
 import logging
 from typing import Any, Optional
 
@@ -20,12 +21,32 @@ logger = logging.getLogger(__name__)
 JOLPICA_BASE = "https://api.jolpi.ca/ergast/f1"
 
 
+# Jolpica rate-limits bursts (HTTP 429), which a multi-round sync can hit.
+RATE_LIMIT_RETRIES = 4
+MAX_RETRY_WAIT = 30.0
+
+
 async def _get(path: str, params: dict | None = None) -> Optional[dict]:
-    """Make an async GET request to the Jolpica (Ergast-compatible) API."""
+    """
+    Make an async GET request to the Jolpica (Ergast-compatible) API.
+
+    A 429 is retried after the server's Retry-After delay (capped). Returns None
+    on any other failure, or once the retries are used up.
+    """
     url = f"{JOLPICA_BASE}{path}.json"
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.get(url, params={**(params or {}), "limit": 1000})
+            for attempt in range(RATE_LIMIT_RETRIES + 1):
+                resp = await client.get(url, params={**(params or {}), "limit": 1000})
+                if resp.status_code != 429 or attempt == RATE_LIMIT_RETRIES:
+                    break
+                try:
+                    wait = float(resp.headers.get("retry-after", 5))
+                except ValueError:
+                    wait = 5.0
+                wait = min(wait, MAX_RETRY_WAIT)
+                logger.warning("Jolpica rate limit — retrying %s in %.0fs", url, wait)
+                await asyncio.sleep(wait)
             resp.raise_for_status()
             return resp.json()
     except Exception as exc:
@@ -90,6 +111,27 @@ async def get_constructors(season: int | str = "current") -> list[dict]:
         return []
 
 
+async def get_race(season: int | str, round_num: int | str) -> dict:
+    """
+    Fetch one round's race block, including which race it is.
+
+    Args:
+        season: Year.
+        round_num: Round number or "last".
+
+    Returns:
+        Dict with raceName, date and Results; {} if unavailable.
+    """
+    data = await _get(f"/{season}/{round_num}/results")
+    if not data:
+        return {}
+    try:
+        races = data["MRData"]["RaceTable"]["Races"]
+        return races[0] if races else {}
+    except (KeyError, TypeError, IndexError):
+        return {}
+
+
 async def get_race_results(season: int | str, round_num: int | str) -> list[dict]:
     """
     Fetch race results for a specific round.
@@ -101,14 +143,7 @@ async def get_race_results(season: int | str, round_num: int | str) -> list[dict
     Returns:
         List of result dicts per driver.
     """
-    data = await _get(f"/{season}/{round_num}/results")
-    if not data:
-        return []
-    try:
-        races = data["MRData"]["RaceTable"]["Races"]
-        return races[0]["Results"] if races else []
-    except (KeyError, TypeError, IndexError):
-        return []
+    return (await get_race(season, round_num)).get("Results", [])
 
 
 async def get_qualifying_results(season: int | str, round_num: int | str) -> list[dict]:
