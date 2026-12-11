@@ -2,7 +2,8 @@
 Monte Carlo Championship Odds Simulator.
 
 POST /api/simulator/title-odds
-- Runs 10,000 simulations of the remaining season
+- Runs 10,000 simulations of the rounds the championship standings do not include yet
+- Once they include the last round, names the champion instead of simulating
 - Uses each driver's last 5 race results weighted by recency (50/30/20% → oldest)
 - Results cached in-memory for 1 hour
 - Supports optional pace multipliers per driver (0.5x–1.5x)
@@ -11,11 +12,13 @@ POST /api/simulator/title-odds
 import random
 import time
 import logging
+from datetime import date
 from typing import Optional
 
 import httpx
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
@@ -26,7 +29,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/simulator", tags=["simulator"])
 
 
-def _fetch_wdc_points(season: int) -> dict[str, float]:
+def _fetch_wdc_points(season: int) -> tuple[dict[str, float], int]:
     """
     Fetch real WDC championship points for a season from the Jolpica (Ergast) API.
 
@@ -34,9 +37,11 @@ def _fetch_wdc_points(season: int) -> dict[str, float]:
         season: Championship season year (e.g. 2026).
 
     Returns:
-        Dict mapping driver CODE (e.g. "VER") -> championship points as float.
-        Returns {} on any failure (network error, missing data, parse error) —
-        logs a warning and never raises.
+        (points, round). `points` maps driver CODE (e.g. "VER") -> championship
+        points, in championship order (leader first, ties already broken).
+        `round` is the last round those points include. ({}, 0) before the first
+        round and on any failure (network, missing data, parse error) — logs a
+        warning and never raises.
     """
     url = f"https://api.jolpi.ca/ergast/f1/{season}/driverstandings.json"
     try:
@@ -44,17 +49,15 @@ def _fetch_wdc_points(season: int) -> dict[str, float]:
             resp = client.get(url)
             resp.raise_for_status()
             payload = resp.json()
-        standings = (
-            payload["MRData"]["StandingsTable"]["StandingsLists"][0]["DriverStandings"]
-        )
+        standings = payload["MRData"]["StandingsTable"]["StandingsLists"][0]
         points: dict[str, float] = {}
-        for entry in standings:
+        for entry in standings["DriverStandings"]:
             code = entry["Driver"]["code"]
             points[code] = float(entry["points"])
-        return points
+        return points, int(standings["round"])
     except Exception as exc:  # noqa: BLE001 — never crash the simulator
         logger.warning("Failed to fetch WDC points for %s: %s", season, exc)
-        return {}
+        return {}, 0
 
 # In-memory cache: key → (timestamp, result)
 _cache: dict[str, tuple[float, dict]] = {}
@@ -188,8 +191,28 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
             logger.info("Returning cached title odds for %d", season)
             return {"success": True, "data": cached[1]}
 
-    # Fetch all active drivers
-    drivers_db = db.query(Driver).filter(Driver.price > 0).all()
+    # Real WDC championship points from Jolpica, keyed by driver code.
+    wdc_points, standings_round = _fetch_wdc_points(season)
+
+    # Count the rounds those points do not include yet, so the two always agree,
+    # on race day too. Without standings, fall back to the calendar dates.
+    races = db.query(Race).filter(Race.season == season).all()
+    if wdc_points:
+        remaining = sum(1 for r in races if r.round_number > standings_round)
+    else:
+        today = date.today().isoformat()
+        remaining = sum(1 for r in races if r.date >= today)
+        if remaining == 0:
+            return {"success": False, "data": None,
+                    "error": "Championship standings are unavailable right now"}
+    champion_code = next(iter(wdc_points)) if wdc_points and remaining == 0 else None
+
+    # Active drivers, plus the champion even if no longer selectable
+    drivers_db = (
+        db.query(Driver)
+        .filter(or_(Driver.price > 0, Driver.code == champion_code))
+        .all()
+    )
     if not drivers_db:
         return {"success": False, "data": None, "error": "No active drivers found"}
 
@@ -197,25 +220,10 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
     driver_codes: dict[int, str] = {d.id: d.code for d in drivers_db}
     driver_names: dict[int, str] = {d.id: d.name for d in drivers_db}
 
-    # Real WDC championship points from Jolpica, keyed by driver code.
-    wdc_points = _fetch_wdc_points(season)
     current_pts: dict[int, float] = {
         d.id: float(wdc_points.get(d.code, 0.0)) for d in drivers_db
     }
-
-    # Count remaining races (date > today)
-    from datetime import date
-    today_str = date.today().isoformat()
-    remaining_races_db = (
-        db.query(Race)
-        .filter(Race.season == season, Race.date > today_str)
-        .order_by(Race.round_number)
-        .all()
-    )
-    remaining = len(remaining_races_db)
-    if remaining == 0:
-        # Season over — use final standings
-        remaining = 1
+    title_winner = next((d for d in drivers_db if d.code == champion_code), None)
 
     # Build finish distributions for each driver
     distributions: dict[int, list[float]] = {}
@@ -231,7 +239,8 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
 
     rng = random.Random()
 
-    for _ in range(req.simulations):
+    # With nothing left to run the standings decide it, so skip the simulation.
+    for _ in range(0 if title_winner else req.simulations):
         sim_pts: dict[int, float] = dict(current_pts)
         for _race in range(remaining):
             order = _simulate_race(driver_ids, distributions, pace_map, driver_codes, rng)
@@ -245,6 +254,10 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
 
         for did in driver_ids:
             total_final_pts[did] += sim_pts[did]
+
+    if title_winner:
+        win_count[title_winner.id] = req.simulations
+        total_final_pts = {did: pts * req.simulations for did, pts in current_pts.items()}
 
     # Build result list sorted by win probability descending
     odds_list = []
@@ -260,7 +273,7 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
             "simulated_avg_final": round(avg_final, 1),
         })
 
-    odds_list.sort(key=lambda x: x["win_probability"], reverse=True)
+    odds_list.sort(key=lambda x: (x["win_probability"], x["current_points"]), reverse=True)
 
     # Generate plain-English scenario summary
     top = odds_list[0] if odds_list else {}
@@ -270,7 +283,12 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
     top_pct = round(top.get("win_probability", 0) * 100, 1)
     sec_pct = round(second.get("win_probability", 0) * 100, 1)
 
-    if top_pct >= 70:
+    if title_winner:
+        summary = (
+            f"{title_winner.name} won the {season} championship with "
+            f"{current_pts[title_winner.id]:g} points."
+        )
+    elif top_pct >= 70:
         summary = (
             f"{top_name} is the overwhelming favourite with a {top_pct}% chance of winning the title. "
             f"Barring a catastrophic run of results, the championship looks settled."
@@ -294,8 +312,9 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
         "scenario_summary": summary,
     }
 
-    # Cache if no pace multipliers
-    if not pace_map:
+    # Cache if no pace multipliers. A result computed without standings is kept only
+    # before the first round, when every driver is on 0 points either way.
+    if not pace_map and (wdc_points or remaining == len(races)):
         _cache[cache_key] = (time.time(), result)
 
     return {"success": True, "data": result}

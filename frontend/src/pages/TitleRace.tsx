@@ -4,6 +4,7 @@ import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell,
 } from 'recharts'
 import { fetchWDC, fetchTitleOdds } from '../lib/api'
+import { useSeasonNotStarted } from '../hooks/useSeasonNotStarted'
 import type { TitleOddsEntry } from '../lib/types'
 
 const TEAM_COLORS: Record<string, string> = {
@@ -80,6 +81,8 @@ export default function TitleRace() {
   // While simulating use the animated progress; show 100 briefly when done
   const displayProgress = simulating ? fakeProgress : simProgress
 
+  const notStarted = useSeasonNotStarted()
+
   // Live WDC standings
   const { data: standings, isLoading: standingsLoading } = useQuery({
     queryKey: ['wdc', 'current'],
@@ -128,6 +131,8 @@ export default function TitleRace() {
 
   const displayOdds = simResult ?? initialOdds?.odds ?? []
   const loading = standingsLoading || oddsLoading
+  // Nothing left to run: show the champion, without sliders that could change nothing
+  const seasonOver = initialOdds?.remaining_races === 0
 
   return (
     <div className="max-w-2xl mx-auto space-y-6">
@@ -139,7 +144,11 @@ export default function TitleRace() {
         {standingsLoading ? (
           <p className="text-gray-400 text-sm">Loading standings…</p>
         ) : !standings || standings.length === 0 ? (
-          <p className="text-gray-400 text-sm">Standings unavailable right now — the standings provider may be temporarily down. Try again shortly.</p>
+          <p className="text-gray-400 text-sm">
+            {notStarted
+              ? 'No standings yet. They appear after round 1.'
+              : 'Standings unavailable right now — the standings provider may be temporarily down. Try again shortly.'}
+          </p>
         ) : (
           <>
             <ResponsiveContainer width="100%" height={200}>
@@ -208,13 +217,19 @@ export default function TitleRace() {
 
         {!loading && (
           <>
+            {seasonOver && <p className="text-gray-400 text-xs">Season complete</p>}
             {remainingRaces > 0 && (
-              <p className="text-gray-400 text-xs">{remainingRaces} races remaining · 10,000 simulations</p>
+              <p className="text-gray-400 text-xs">
+                {remainingRaces} race{remainingRaces === 1 ? '' : 's'} remaining · 10,000 simulations
+              </p>
+            )}
+            {displayOdds.length === 0 && (
+              <p className="text-gray-400 text-sm">Odds are unavailable right now. Try again shortly.</p>
             )}
 
             {/* Win probability bars */}
             <div className="space-y-2">
-              {displayOdds.slice(0, 10).map((entry) => (
+              {displayOdds.slice(0, seasonOver ? 1 : 10).map((entry) => (
                 <ProbBar key={entry.driver_code} entry={entry} />
               ))}
             </div>
@@ -227,7 +242,7 @@ export default function TitleRace() {
             )}
 
             {/* Pace sliders for top 5 */}
-            {top5codes.length > 0 && (
+            {!seasonOver && top5codes.length > 0 && (
               <div className="pt-2 space-y-3">
                 <h3 className="text-sm font-semibold text-gray-300">Adjust Pace Expectations</h3>
                 {top5codes.map((code) => {

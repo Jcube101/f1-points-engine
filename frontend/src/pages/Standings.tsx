@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { fetchWDC, fetchWCC, fetchValueLeaderboard, fetchProgression, fetchUpcomingDifficulty, fetchDrivers } from '../lib/api'
 import ValueRankings from '../components/ValueRankings'
 import { useSeasons } from '../hooks/useSeasons'
+import { useSeasonNotStarted } from '../hooks/useSeasonNotStarted'
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   Legend, ResponsiveContainer,
@@ -18,6 +19,8 @@ export default function Standings() {
   const [season, setSeason] = useState<number>()
   const seasonInfo = useSeasons()
   const viewing = season ?? seasonInfo?.current
+  const currentNotStarted = useSeasonNotStarted()
+  const notStarted = season === undefined && currentNotStarted
 
   const { data: wdc = [], isLoading: wdcLoading } = useQuery({
     queryKey: ['wdc', season],
@@ -117,10 +120,13 @@ export default function Standings() {
             <p className="text-gray-400 text-sm">Loading standings...</p>
           ) : wdc.length === 0 ? (
             <div className="bg-gray-800 rounded-lg p-6 text-center border border-gray-700">
-              <p className="text-gray-400">WDC standings unavailable right now</p>
+              <p className="text-gray-400">
+                {notStarted ? 'No WDC standings yet' : 'WDC standings unavailable right now'}
+              </p>
               <p className="text-xs text-gray-600 mt-1">
-                The standings provider may be temporarily down — try again shortly, or see the
-                Fantasy Value tab for the fantasy points progression chart.
+                {notStarted
+                  ? 'They appear after round 1.'
+                  : 'The standings provider may be temporarily down — try again shortly, or see the Fantasy Value tab for the fantasy points progression chart.'}
               </p>
             </div>
           ) : (
@@ -171,8 +177,14 @@ export default function Standings() {
             <p className="text-gray-400 text-sm">Loading...</p>
           ) : wcc.length === 0 ? (
             <div className="bg-gray-800 rounded-lg p-6 text-center border border-gray-700">
-              <p className="text-gray-400">WCC standings unavailable right now</p>
-              <p className="text-xs text-gray-600 mt-1">The standings provider may be temporarily down — try again shortly.</p>
+              <p className="text-gray-400">
+                {notStarted ? 'No WCC standings yet' : 'WCC standings unavailable right now'}
+              </p>
+              <p className="text-xs text-gray-600 mt-1">
+                {notStarted
+                  ? 'They appear after round 1.'
+                  : 'The standings provider may be temporarily down — try again shortly.'}
+              </p>
             </div>
           ) : (
             <div className="bg-gray-800 rounded-lg border border-gray-700 overflow-hidden">
@@ -215,7 +227,7 @@ export default function Standings() {
           {progression.length > 0 && (
             <div className="bg-gray-800 rounded-lg p-4 border border-gray-700 mb-4">
               <h2 className="font-semibold text-white mb-3 text-sm">
-                Fantasy Points Progression — Top 5 ({season})
+                Fantasy Points Progression — Top 5{viewing ? ` (${viewing})` : ''}
               </h2>
               <div className="overflow-x-auto overflow-y-hidden -mx-1">
                 <div className="min-w-[480px] px-1">
@@ -255,8 +267,9 @@ export default function Standings() {
           ) : (
             <div className="bg-gray-800 rounded-lg border border-gray-700 p-4">
               <p className="text-xs text-gray-500 mb-3">
-                Value score = xP ÷ price ($M) based on {season ?? viewing ?? 'this'} season
-                performance{season ? '' : ' so far'}. Higher is better.
+                Value score = xP ÷ price ($M) based on{' '}
+                {notStarted ? 'recent races' : `${viewing ?? 'this'} season performance${season ? '' : ' so far'}`}.
+                Higher is better.
               </p>
               <ValueRankings entries={valueData} />
             </div>

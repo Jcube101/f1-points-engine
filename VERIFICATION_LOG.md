@@ -241,3 +241,26 @@ teams and a new driver replacing Bottas.
 - `/api/sync/status` reports `sync_failing` when the latest run failed.
 - Jolpica timeouts are retried twice. Response times of 0.4-5.6s were seen on one
   endpoint, and several requests exceeded the 15s timeout during testing.
+
+## 2026-12-11: after the finale
+
+Every page of the deployed site was opened in headless Chromium at 390px and 1280px: no
+console errors or sideways overflow. Two faults were fixed:
+
+- The progression chart heading read "Top 5 ()". The season is now unset by default and
+  the heading printed it directly (introduced by PR #24; the API checks could not see it).
+- Title odds showed "1 races remaining" after the finale. Remaining rounds now come from
+  the round number in the same Jolpica standings as the points, not from calendar dates.
+
+A simulated 2027 before round 1 showed two more, both fixed here:
+
+- The standings views said the provider "may be temporarily down". There are no standings
+  to fetch until round 1, and they now say so.
+- Title odds took about 26 s on every visit once results without standings stopped being
+  cached. The pre-season result is cached again (one slow visit an hour, as before).
+
+Seen and not changed, both older:
+
+- Chip Advisor: between the finale and the next season, "Get Recommendation" does nothing
+  until a race is picked by hand, although the list appears to have round 1 selected.
+- Title Race: the standings chart labels every other bar, so some drivers have no label.
