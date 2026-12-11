@@ -2,19 +2,22 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { fetchWDC, fetchWCC, fetchValueLeaderboard, fetchProgression, fetchUpcomingDifficulty, fetchDrivers } from '../lib/api'
 import ValueRankings from '../components/ValueRankings'
+import { useSeasons } from '../hooks/useSeasons'
 import {
   LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
   Legend, ResponsiveContainer,
 } from 'recharts'
 
 type Tab = 'wdc' | 'wcc' | 'value' | 'fixtures'
-type Season = 2025 | 2026
 
 const COLORS = ['#E8002D', '#FF8000', '#3671C6', '#27F4D2', '#229971']
 
 export default function Standings() {
   const [tab, setTab] = useState<Tab>('wdc')
-  const [season, setSeason] = useState<Season>(2026)
+  // undefined = the current season, which the API picks
+  const [season, setSeason] = useState<number>()
+  const seasonInfo = useSeasons()
+  const viewing = season ?? seasonInfo?.current
 
   const { data: wdc = [], isLoading: wdcLoading } = useQuery({
     queryKey: ['wdc', season],
@@ -34,7 +37,7 @@ export default function Standings() {
   })
 
   // Fixture View needs a set of driver codes to score circuit fit against —
-  // use every active 2026-grid driver so every race gets fit data.
+  // use every active driver so every race gets fit data.
   const { data: allDrivers = [] } = useQuery({
     queryKey: ['allDriversForFixtures'],
     queryFn: () => fetchDrivers(),
@@ -69,15 +72,15 @@ export default function Standings() {
           className="flex gap-1 bg-gray-800 rounded-lg p-1 border border-gray-700"
           title={tab === 'fixtures' ? 'Fixture View always shows the current season' : undefined}
         >
-          {([2025, 2026] as Season[]).map((yr) => (
+          {(seasonInfo?.seasons ?? []).map((yr) => (
             <button
               key={yr}
-              onClick={() => setSeason(yr)}
+              onClick={() => setSeason(yr === seasonInfo?.current ? undefined : yr)}
               disabled={tab === 'fixtures'}
               className={`min-h-[44px] px-3 py-1 rounded text-sm font-medium transition-colors ${
                 tab === 'fixtures'
                   ? 'text-gray-600 cursor-not-allowed'
-                  : season === yr
+                  : viewing === yr
                   ? 'bg-red-600 text-white'
                   : 'text-gray-400 hover:text-white'
               }`}
@@ -252,9 +255,8 @@ export default function Standings() {
           ) : (
             <div className="bg-gray-800 rounded-lg border border-gray-700 p-4">
               <p className="text-xs text-gray-500 mb-3">
-                {season === 2025
-                  ? 'Value score = xP ÷ price ($M) based on 2025 season performance. Higher is better.'
-                  : 'Value score = xP ÷ price ($M) based on 2026 season performance so far. Higher is better.'}
+                Value score = xP ÷ price ($M) based on {season ?? viewing ?? 'this'} season
+                performance{season ? '' : ' so far'}. Higher is better.
               </p>
               <ValueRankings entries={valueData} />
             </div>

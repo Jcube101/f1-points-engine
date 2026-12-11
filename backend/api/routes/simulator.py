@@ -2,7 +2,7 @@
 Monte Carlo Championship Odds Simulator.
 
 POST /api/simulator/title-odds
-- Runs 10,000 simulations of the remaining 2026 season
+- Runs 10,000 simulations of the remaining season
 - Uses each driver's last 5 race results weighted by recency (50/30/20% → oldest)
 - Results cached in-memory for 1 hour
 - Supports optional pace multipliers per driver (0.5x–1.5x)
@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
 from backend.data.models import Driver, Race, FantasyPoints
-from backend.core.config import CURRENT_SEASON
+from backend.data.queries import current_season
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/simulator", tags=["simulator"])
@@ -67,7 +67,7 @@ class PaceMultiplier(BaseModel):
 
 
 class TitleOddsRequest(BaseModel):
-    season: int = CURRENT_SEASON
+    season: Optional[int] = None  # None = the current season
     simulations: int = Field(default=10_000, ge=100, le=50_000)
     pace_multipliers: list[PaceMultiplier] = []
 
@@ -75,8 +75,8 @@ class TitleOddsRequest(BaseModel):
 def _get_driver_finish_distribution(
     driver_id: int,
     db: Session,
-    num_drivers: int = 20,
-    season: int = CURRENT_SEASON,
+    num_drivers: int,
+    season: int,
 ) -> list[float]:
     """
     Return a list of finish-position weights for positions 1..num_drivers
@@ -178,16 +178,17 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
     for each driver, plus a plain-English scenario summary.
     """
     pace_map = {pm.driver_code: pm.multiplier for pm in req.pace_multipliers}
-    cache_key = f"{req.season}:{req.simulations}:{sorted(pace_map.items())}"
+    season = req.season or current_season(db)
+    cache_key = f"{season}:{req.simulations}:{sorted(pace_map.items())}"
 
     # Check cache (bypass if pace_multipliers are set — interactive)
     if not pace_map:
         cached = _cache.get(cache_key)
         if cached and (time.time() - cached[0]) < CACHE_TTL:
-            logger.info("Returning cached title odds for %d", req.season)
+            logger.info("Returning cached title odds for %d", season)
             return {"success": True, "data": cached[1]}
 
-    # Fetch all 2026 drivers (active only)
+    # Fetch all active drivers
     drivers_db = db.query(Driver).filter(Driver.price > 0).all()
     if not drivers_db:
         return {"success": False, "data": None, "error": "No active drivers found"}
@@ -196,18 +197,18 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
     driver_codes: dict[int, str] = {d.id: d.code for d in drivers_db}
     driver_names: dict[int, str] = {d.id: d.name for d in drivers_db}
 
-    # Real 2026 WDC championship points from Jolpica, keyed by driver code.
-    wdc_points = _fetch_wdc_points(req.season)
+    # Real WDC championship points from Jolpica, keyed by driver code.
+    wdc_points = _fetch_wdc_points(season)
     current_pts: dict[int, float] = {
         d.id: float(wdc_points.get(d.code, 0.0)) for d in drivers_db
     }
 
-    # Count remaining 2026 races (date > today)
+    # Count remaining races (date > today)
     from datetime import date
     today_str = date.today().isoformat()
     remaining_races_db = (
         db.query(Race)
-        .filter(Race.season == req.season, Race.date > today_str)
+        .filter(Race.season == season, Race.date > today_str)
         .order_by(Race.round_number)
         .all()
     )
@@ -219,7 +220,7 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
     # Build finish distributions for each driver
     distributions: dict[int, list[float]] = {}
     for did in driver_ids:
-        distributions[did] = _get_driver_finish_distribution(did, db, len(driver_ids), req.season)
+        distributions[did] = _get_driver_finish_distribution(did, db, len(driver_ids), season)
 
     # F1 race points: P1=25, P2=18, P3=15, ... P10=1, P11+=0
     F1_PTS = [25, 18, 15, 12, 10, 8, 6, 4, 2, 1]
@@ -286,7 +287,7 @@ def title_odds(req: TitleOddsRequest, db: Session = Depends(get_db)):
         )
 
     result = {
-        "season": req.season,
+        "season": season,
         "simulations": req.simulations,
         "remaining_races": remaining,
         "odds": odds_list,

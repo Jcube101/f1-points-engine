@@ -12,7 +12,7 @@ F1 Points Engine is an open-source fantasy F1 tool that helps you win your fanta
 |---|---|
 | **Team Optimizer** | Picks the mathematically best 5-driver + 2-constructor team within budget using PuLP ILP (Max Points mode) or value-weighted greedy (Best Value mode) |
 | **Chip Advisor** | Rule-based chip recommendations (street circuit → No Negative, banked transfers → Wildcard) with confidence rating and plain-English explanation |
-| **Standings** | F1 WDC + WCC standings with 2025/2026 season toggle; scrollable fantasy points progression chart; fantasy value leaderboard ranked by xP per $M |
+| **Standings** | F1 WDC + WCC standings with a season toggle; scrollable fantasy points progression chart; fantasy value leaderboard ranked by xP per $M |
 | **Expected Points (xP)** | Rolling weighted average (50/30/20%) × circuit-type multiplier × teammate gap factor — shown on every driver card and used by the optimizer |
 
 ### Phase 2 — Intelligence Layer ✅
@@ -78,7 +78,7 @@ pip install -r backend/requirements.txt
 
 # 2. Seed the database
 #    Populates all 2026 drivers/constructors, 2025+2026 calendars, 2025 generated
-#    results + real 2026 results (rounds 1–7 from Jolpica), xP scores, circuit profiles
+#    results + real 2026 results (completed rounds from Jolpica), xP scores, circuit profiles
 python backend/seed.py
 
 # 3. Start the API server
@@ -151,7 +151,8 @@ Weights: 50% most recent, 30% previous, 20% oldest. Circuit types: `street` / `p
 | GET | `/api/standings/wcc?season=` | Constructors Championship |
 | GET | `/api/standings/value?season=` | Fantasy value leaderboard |
 | GET | `/api/standings/progression?season=` | Cumulative fantasy points per driver per round |
-| GET | `/api/sync/status` | Post-race sync status: `last_sync`, `last_round_synced`, `rounds_in_db`, `next_round`, `status` (`up_to_date`/`behind`/`no_data`) |
+| GET | `/api/sync/status` | Post-race sync status: `season`, `last_sync`, `last_round_synced`, `rounds_in_db`, `next_round`, `status` (`up_to_date`/`behind`/`no_data`/`sync_failing`) |
+| GET | `/api/seasons` | The current season and every season with data |
 
 ### Phase 2 — Intelligence Layer
 
@@ -215,7 +216,7 @@ f1-points-engine/
 │   │   ├── optimizer.py           # PuLP ILP team optimizer
 │   │   ├── chip_advisor.py        # Rule-based chip recommendations
 │   │   ├── expected_points.py     # xP calculation + circuit multipliers
-│   │   └── config.py              # CURRENT_SEASON, scoring tables, budget cap
+│   │   └── config.py              # Scoring tables, budget cap, manual sync command
 │   ├── data/
 │   │   ├── models.py              # SQLAlchemy ORM models (all DB tables)
 │   │   └── ergast_client.py       # Calendar + historical results (Ergast/Jolpica)
@@ -397,7 +398,24 @@ profiles, and records a `SyncLog` row.
 - Both units run under one `flock`, so the two jobs never write at the same time.
 - `GET /api/sync/status` — reports `last_sync`, `last_round_synced`, `rounds_in_db`,
   `next_round`/`next_round_name`/`next_round_date`, and `status`
-  (`up_to_date` | `behind` | `no_data`).
+  (`sync_failing` if the latest run failed, else `up_to_date` | `behind` | `no_data`).
+
+### New season
+There is no season setting. The current season is the newest calendar in the
+database, and each run first builds or refreshes that calendar from Jolpica, then
+looks for completed rounds ("calendar ready, no completed rounds" before round 1).
+
+The sync moves to the next season when Jolpica's current season is newer, or when
+the old season's last race is 30+ days old and the next calendar is published. It
+finishes the old season first, and the run that moves **exits 1 once**. If the new
+calendar cannot be loaded, the app stays put and every run exits 1.
+
+When the new roster and prices are published, edit the tables in `backend/seed.py`
+(drivers, constructors, prices, unavailable drivers), set `ROSTER_SEASON`, and run:
+```bash
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/seed.py --roster-only
+```
+If rounds are completed before then, results are stored and every sync exits 1.
 
 ### Install on the Pi
 ```bash

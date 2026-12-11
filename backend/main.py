@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.db.database import init_db
-from backend.api.routes import drivers, constructors, races, team, points, chips, standings, transfers, simulator, sync
+from backend.api.routes import drivers, constructors, races, team, points, chips, standings, transfers, simulator, sync, seasons
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -72,6 +72,7 @@ app.include_router(standings.router)
 app.include_router(transfers.router)
 app.include_router(simulator.router)
 app.include_router(sync.router)
+app.include_router(seasons.router)
 
 
 @app.get("/health")

@@ -4,7 +4,7 @@ import { fetchDrivers, fetchRaces } from '../lib/api'
 
 export default function Dashboard() {
   const { data: drivers = [] } = useQuery({ queryKey: ['drivers'], queryFn: fetchDrivers })
-  const { data: races = [] } = useQuery({ queryKey: ['races'], queryFn: () => fetchRaces(2026) })
+  const { data: races = [] } = useQuery({ queryKey: ['races'], queryFn: () => fetchRaces() })
 
   const topDrivers = [...drivers].sort((a, b) => b.xp - a.xp).slice(0, 5)
   const today = new Date()

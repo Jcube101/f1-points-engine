@@ -81,11 +81,12 @@ backend/core/scoring.py          ← ALL fantasy scoring logic. Never put scorin
 backend/core/optimizer.py        ← PuLP team optimizer (max points + best value)
 backend/core/chip_advisor.py     ← Rule-based chip recommendations
 backend/core/expected_points.py  ← xP calculation (rolling avg + circuit weighting)
-backend/core/config.py           ← CURRENT_SEASON, scoring tables, budget cap
+backend/core/config.py           ← Scoring tables, budget cap, the manual sync command (no season here)
+backend/data/queries.py          ← current_season(), constructor_lineup(), date-ordered driver_points()
 backend/data/ergast_client.py    ← Ergast/Jolpica API wrapper (historical + calendar)
 backend/scripts/sync_results.py  ← Standalone post-race sync (systemd timer, NOT FastAPI):
                                     ingests new completed rounds from Jolpica, scores via
-                                    seed.store_2026_round, recomputes xP + circuit profiles
+                                    seed.store_round, recomputes xP + circuit profiles
 backend/scripts/calendar_reconcile.py ← Matches stored races to Jolpica's by date + name
 backend/seed.py                  ← One-time DB seeding: 2026 drivers/constructors,
                                     2025+2026 calendars, 2025 results (generated) + real 2026
@@ -142,7 +143,7 @@ frontend/tailwind.config.ts      ← xs breakpoint (390px), scrollbar-none utili
   - `arvid_lindblad` (not ayumu) — Swedish, Racing Bulls
 - 2025-only drivers (price=0, not on 2026 grid): `yuki_tsunoda` (TSU), `jack_doohan` (DOO) — seeded in DB to preserve 2025 race results
 - 2025 results: deterministically generated with `random.Random(42)` — strength profiles in `DRIVER_STRENGTH_2025`
-- 2026 results: real data fetched from Jolpica for completed rounds (`COMPLETED_2026_ROUNDS`, currently 7) via `seed_2026_results`; falls back to deterministic generation per round if the API is unreachable. `RaceResult.data_source` flags each row (`jolpica` vs `generated`)
+- Current-season results: real data fetched from Jolpica for however many rounds it reports completed (`seed_round_results`). `RaceResult.data_source` flags each row (`jolpica` vs `generated`; generated only when a known-completed round cannot be fetched during seeding)
 - 2026 calendar is 23 rounds (no Saudi; "Bahrain GP in Malaysia" at Sepang is R16, added mid-season; Barcelona GP R7 and the new Madrid "Spanish GP" R14 are distinct; "Brazilian GP" replaces "São Paulo GP"). 2026 circuit types live in `CIRCUIT_TYPES_2026` (separate from 2025's `CIRCUIT_TYPES`)
 - Races are identified by date + name, never by round number (rounds shift when the calendar changes). `backend/scripts/calendar_reconcile.py` keeps the `races` table in step with Jolpica on every sync
 - Order results chronologically by `Race.date` (use `backend/data/queries.driver_points`), never by `race_id` — a race added mid-season gets the highest id
@@ -150,8 +151,10 @@ frontend/tailwind.config.ts      ← xs breakpoint (390px), scrollbar-none utili
 - Drivers the official game blocks from selection are listed in `UNAVAILABLE_2026` in seed.py and held at price 0 (OCO, from round 19)\n- Stand-in drivers found in Jolpica results are added at `price=0` by the sync (e.g. HIR, CAM)
 - Mid-season swap: `get_2025_constructor(code, round_num)` in seed.py handles LAW/TSU — LAW at Red Bull rounds 1–2, TSU at Red Bull rounds 3–24
 - Driver prices should match official 2026 F1 Fantasy opening prices (see `DRIVER_PRICES` in seed.py)
-- Season is controlled by `CURRENT_SEASON` in `backend/core/config.py` (currently 2026)
-- API endpoints that return season-specific data accept `?season=` query param (default: CURRENT_SEASON)
+- **Never hardcode the current season.** It is `queries.current_season(db)`: the newest season with a calendar in `races`. The frontend omits `season` to get it (`/api/seasons` lists them). The only season literals left label data (seed.py tables and `ROSTER_SEASON`, the 2025 history)
+- A result is stored against the team Jolpica names for that round; `Driver.team_id` follows the latest real result. Constructor figures use `queries.constructor_lineup()` (who actually raced), never "drivers with a price"
+- Nothing is dropped: an unknown driver is created at price 0, an unknown team fails the round and prints the SQL that adds it
+- API endpoints that return season-specific data accept `?season=` query param (default: the current season)
 
 ---
 
@@ -280,7 +283,18 @@ curl "http://localhost:8000/api/transfers/plan?drivers=VER,NOR" | python3 -c "im
 ```bash
 cd backend && pytest
 ```
-Expect **224 passing**, 0 failures (`pytest` / `pytest-asyncio` are in `requirements.txt`).
+Expect **257 passing**, 0 failures (`pytest` / `pytest-asyncio` are in `requirements.txt`).
+
+**New season** (no config change needed)
+The sync moves the app on by itself when Jolpica's current season changes, or when
+the old season's last race is 30+ days old and the next calendar is published. That
+run exits 1 once so it is noticed. When the new roster and prices are published:
+edit the tables in `backend/seed.py`, set `ROSTER_SEASON`, then run
+```bash
+flock -w 900 /run/lock/f1-points-engine-sync.lock .venv/bin/python backend/seed.py --roster-only
+```
+If a round is run before that, results are still stored and the sync exits 1 every
+time until `ROSTER_SEASON` catches up.
 
 **Sync new race results (post-race)**
 ```bash

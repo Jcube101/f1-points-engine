@@ -39,7 +39,7 @@ function DriverStats({ d }: { d: TeammateStats }) {
     <div className="text-center">
       <p className="font-bold text-white text-base">{d.code}</p>
       <p className="text-xs text-gray-400 truncate max-w-[120px] mx-auto">{d.name}</p>
-      <p className="text-xs text-green-400">${(d.price / 1_000_000).toFixed(1)}M</p>
+      <p className="text-xs text-green-400">{d.price > 0 ? `$${(d.price / 1_000_000).toFixed(1)}M` : 'No price'}</p>
     </div>
   )
 }
@@ -67,7 +67,7 @@ export default function TeammateModal({ constructorId, onClose }: Props) {
     ? [
         { metric: 'Avg Pts', [d1.code]: parseFloat(d1.avg_fantasy_pts.toFixed(1)), [d2.code]: parseFloat(d2.avg_fantasy_pts.toFixed(1)) },
         { metric: 'xP', [d1.code]: parseFloat(d1.xp.toFixed(1)), [d2.code]: parseFloat(d2.xp.toFixed(1)) },
-        { metric: 'Pts/$M', [d1.code]: parseFloat(d1.pts_per_million.toFixed(1)), [d2.code]: parseFloat(d2.pts_per_million.toFixed(1)) },
+        { metric: 'Pts/$M', [d1.code]: Number((d1.pts_per_million ?? 0).toFixed(1)), [d2.code]: Number((d2.pts_per_million ?? 0).toFixed(1)) },
       ]
     : []
 
@@ -89,7 +89,10 @@ export default function TeammateModal({ constructorId, onClose }: Props) {
 
           {/* Header */}
           <div className="flex items-center justify-between px-4 py-3 border-b border-gray-700">
-            <h2 className="font-bold text-white text-base">Teammate Comparison</h2>
+            <h2 className="font-bold text-white text-base">
+              Teammate Comparison
+              {data && <span className="ml-2 text-xs font-normal text-gray-400">{data.season} season</span>}
+            </h2>
             <button
               onClick={onClose}
               className="min-h-[44px] min-w-[44px] flex items-center justify-center text-gray-400 hover:text-white rounded-lg"
@@ -132,7 +135,7 @@ export default function TeammateModal({ constructorId, onClose }: Props) {
                     <StatRow label="Avg Fantasy Pts" v1={d1.avg_fantasy_pts} v2={d2.avg_fantasy_pts} />
                     <StatRow label="Total Fantasy Pts" v1={d1.total_fantasy_pts} v2={d2.total_fantasy_pts} />
                     <StatRow label="xP" v1={d1.xp} v2={d2.xp} />
-                    <StatRow label="Pts per $M" v1={d1.pts_per_million} v2={d2.pts_per_million} />
+                    <StatRow label="Pts per $M" v1={d1.pts_per_million ?? '—'} v2={d2.pts_per_million ?? '—'} />
                     <StatRow label="Avg Quali Pos" v1={d1.avg_qualifying_pos} v2={d2.avg_qualifying_pos} lowerIsBetter />
                     <StatRow label="Avg Race Pos" v1={d1.avg_race_pos} v2={d2.avg_race_pos} lowerIsBetter />
                   </tbody>

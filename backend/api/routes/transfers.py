@@ -7,15 +7,15 @@ when a chip (Wildcard / Limitless) would deliver more value than individual move
 """
 
 from datetime import date as date_type
+from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
-from backend.data.queries import driver_points
+from backend.data.queries import current_season, driver_points
 from backend.data.models import Driver, FantasyPoints, Race, DriverCircuitProfile
 from backend.core.expected_points import calculate_xp
-from backend.core.config import CURRENT_SEASON
 
 router = APIRouter(prefix="/api/transfers", tags=["transfers"])
 
@@ -49,7 +49,7 @@ def _chip_suggestion(team_xps: list[float], total_xp: float) -> str | None:
 @router.get("/plan")
 async def get_transfer_plan(
     drivers: str = Query(default="", description="Comma-separated driver codes, e.g. VER,NOR,PIA,HAD,GAS"),
-    season: int = Query(default=CURRENT_SEASON),
+    season: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     """
@@ -67,6 +67,7 @@ async def get_transfer_plan(
     if not driver_codes:
         return {"success": False, "error": "No drivers provided", "data": None}
 
+    season = season or current_season(db)
     today = date_type.today().isoformat()
     upcoming_races = (
         db.query(Race)

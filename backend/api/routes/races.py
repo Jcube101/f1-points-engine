@@ -1,23 +1,25 @@
 """API routes for race calendar, results, and fixture difficulty."""
 
 from datetime import date as date_type
+from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
 from backend.data.models import Race, RaceResult, Driver, DriverCircuitProfile
-from backend.core.config import CURRENT_SEASON
+from backend.data.queries import current_season
 
 router = APIRouter(prefix="/api/races", tags=["races"])
 
 
 @router.get("")
 async def get_races(
-    season: int = Query(default=CURRENT_SEASON),
+    season: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     """Return the race calendar for a given season (defaults to current season)."""
+    season = season or current_season(db)
     races = (
         db.query(Race)
         .filter_by(season=season)
@@ -74,7 +76,7 @@ async def get_race_results(race_id: int, db: Session = Depends(get_db)):
 @router.get("/upcoming-difficulty")
 async def get_upcoming_difficulty(
     drivers: str = Query(default="", description="Comma-separated driver codes, e.g. VER,NOR,PIA"),
-    season: int = Query(default=CURRENT_SEASON),
+    season: Optional[int] = Query(default=None),
     db: Session = Depends(get_db),
 ):
     """
@@ -83,6 +85,7 @@ async def get_upcoming_difficulty(
 
     Used to render the Fixture View tab on the Standings page.
     """
+    season = season or current_season(db)
     today = date_type.today().isoformat()
     upcoming = (
         db.query(Race)

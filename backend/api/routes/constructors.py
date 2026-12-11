@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from backend.db.database import get_db
-from backend.data.models import Constructor, Driver
+from backend.data.models import Constructor
+from backend.data.queries import constructor_lineup, current_season
 from backend.api.routes.drivers import _compute_teammate_stats
 
 router = APIRouter(prefix="/api/constructors", tags=["constructors"])
@@ -12,11 +13,12 @@ router = APIRouter(prefix="/api/constructors", tags=["constructors"])
 
 @router.get("")
 async def get_constructors(db: Session = Depends(get_db)):
-    """Return all constructors with price and driver list."""
+    """Return all constructors with price and current line-up."""
+    season = current_season(db)
     constructors = db.query(Constructor).all()
     result = []
     for c in constructors:
-        drivers = db.query(Driver).filter_by(team_id=c.id).filter(Driver.price > 0).all()
+        drivers = constructor_lineup(db, c.id, season)
         result.append({
             "id": c.id,
             "name": c.name,
@@ -31,7 +33,7 @@ async def get_constructors(db: Session = Depends(get_db)):
 @router.get("/{constructor_id}/teammates")
 async def get_teammate_comparison(constructor_id: int, db: Session = Depends(get_db)):
     """
-    Return 2025 head-to-head stats for both drivers in a constructor:
+    Return head-to-head stats for the two drivers in a constructor's line-up:
     qualifying H2H record, average race position, average fantasy points,
     and average points per million. Used to power the Teammate Comparison modal.
     """
@@ -39,16 +41,9 @@ async def get_teammate_comparison(constructor_id: int, db: Session = Depends(get
     if not constructor:
         return {"success": False, "error": "Constructor not found", "data": None}
 
-    # Only active 2026-grid drivers (price > 0), ordered by id for consistency
-    drivers = (
-        db.query(Driver)
-        .filter_by(team_id=constructor_id)
-        .filter(Driver.price > 0)
-        .order_by(Driver.id)
-        .all()
-    )
+    drivers = constructor_lineup(db, constructor_id, current_season(db))
     if len(drivers) < 2:
         return {"success": True, "data": None}
 
-    data = _compute_teammate_stats(drivers[0], drivers[1], db)
+    data = _compute_teammate_stats(drivers[0], drivers[1], constructor_id, db)
     return {"success": True, "data": data}
